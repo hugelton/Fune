@@ -91,7 +91,7 @@ const store = { get(k, d) { try { const v = localStorage.getItem('fune.' + k); r
 const toastEl = document.getElementById('toast'); let toastT = 0;
 const toast = t => { toastEl.textContent = t; toastEl.style.display = 'block'; clearTimeout(toastT); toastT = setTimeout(() => toastEl.style.display = 'none', 2600); };
 const fail = t => { msg.style.display = 'flex'; msg.textContent = t; };
-if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});   // (version.js too, past the browser's cache: a new build is seen at once)
 
 (typeof KreiselModule === 'undefined' ? Promise.reject(new Error('no kreisel.js')) : KreiselModule()).then(M => {
   const f = {};

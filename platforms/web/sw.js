@@ -17,7 +17,9 @@ self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
   if (e.request.method !== 'GET' || u.origin !== location.origin) return;
   const key = u.pathname.endsWith('/') ? 'app.html' : e.request;   // (the folder's address is the app page)
-  e.respondWith(fetch(e.request).then(r => {
+  // (asked again of the server each time: a site may let the browser keep these files for hours, and the worker would serve a
+  // stale module; an unchanged file costs a 304)
+  e.respondWith(fetch(e.request.url, { cache: 'no-cache', credentials: 'same-origin' }).then(r => {
     if (r.ok && r.status === 200) { const copy = r.clone(); caches.open(VERSION).then(c => c.put(key, copy)); }
     return r;
   }).catch(() => caches.match(key, { ignoreSearch: true }).then(r => r || caches.match('app.html'))));
