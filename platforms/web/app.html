@@ -26,7 +26,7 @@
   #screen { display: block; touch-action: none; }   /* (its size: fit(), the proportions kept) */
   /* the rail in the header's empty middle, the header's own size (--u: a unit in CSS pixels; --hh: the header's height in units, 24 or 32):
      Glo and Seq and Home are held by a finger; then the file, MIDI and sound marks */
-  #rail { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + var(--u) * (var(--hh) - var(--bh)) / 2); transform: translateX(-50%); display: flex; gap: calc(var(--u) * 3); z-index: 5; }
+  #rail { position: fixed; left: 50%; top: calc(var(--top, env(safe-area-inset-top)) + var(--u) * (var(--hh) - var(--bh)) / 2); transform: translateX(-50%); display: flex; gap: calc(var(--u) * 3); z-index: 5; }
   #rail.desk { left: calc(env(safe-area-inset-left) + var(--u) * 84); transform: none; }   /* (a desktop's header has the tempo in its middle: the rail sits after the preset's name) */
   #rail button { all: unset; box-sizing: border-box; min-width: calc(var(--u) * 30); height: calc(var(--u) * var(--bh)); padding: 0 calc(var(--u) * 6); border-radius: calc(var(--u) * 5);
                  background: #1b1c1f; color: #c2c6cc; font-family: -apple-system, system-ui, sans-serif; font-weight: 500; font-size: calc(var(--u) * 12); line-height: calc(var(--u) * var(--bh)); text-align: center; touch-action: none; cursor: pointer; display: flex; align-items: center; justify-content: center; }
@@ -47,7 +47,7 @@
   /* the page tabs (a desktop, a tablet): the current page's lit in the track's colour */
   #rail button.tab { min-width: calc(var(--u) * 26); padding: 0 calc(var(--u) * 5); }
   #rail button.tab.lit { background: var(--hue); color: #0b0b0c; }
-  #filemenu { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + var(--u) * (var(--hh) + 4)); transform: translateX(-50%); display: none; gap: 6px; z-index: 6; }
+  #filemenu { position: fixed; left: 50%; top: calc(var(--top, env(safe-area-inset-top)) + var(--u) * (var(--hh) + 4)); transform: translateX(-50%); display: none; gap: 6px; z-index: 6; }
   #filemenu.open { display: flex; }
   #filemenu button { all: unset; box-sizing: border-box; height: 36px; padding: 0 14px; border-radius: 8px; background: #2a2b30; color: #e8e9eb; font: 600 14px/36px -apple-system, system-ui, sans-serif; cursor: pointer; }
   /* a name written in place (D2: a double click on the preset's or the song's name, the right click's Name): over the name, its size */
@@ -124,6 +124,8 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.ser
     cv.style.width = m.cssW + 'px'; cv.style.height = m.cssH + 'px';
     const k = m.cssH / UH, r = document.documentElement.style;   // (the rail rides the header: its own height)
     r.setProperty('--u', k + 'px'); r.setProperty('--hh', DESK ? 32 : 24); r.setProperty('--bh', DESK ? 28 : 21);
+    const st = document.getElementById('stage').getBoundingClientRect();   // (the screen is centred: a window taller than it leaves room above,
+    r.setProperty('--top', Math.max(0, st.top + (st.height - m.cssH) / 2) + 'px');   // so the rail rides the screen's header, not the window's top)
   }
   function fit(first) {
     const m = measure();
@@ -530,15 +532,27 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.ser
       toast(M.UTF8ToString(f.file_name()) || 'FM-1');
     } catch (e) { await linkStop(false); toast('Could not link'); }
   }
+  /* the port picker: null when the user closed it; 'nopicker' thrown when the browser has none to show (an app's built-in browser:
+   * Web Serial there, but no picker, so the request is refused at once). Shared with the Plugins sheet */
+  window.funePickPort = async () => {
+    const t0 = performance.now();
+    try { return await navigator.serial.requestPort({}); }
+    catch (e) {
+      if (e.name === 'SecurityError' || (e.name === 'NotFoundError' && performance.now() - t0 < 400)) { const x = new Error('nopicker'); x.code = 'nopicker'; throw x; }
+      return null;
+    }
+  };
+  const NOPICK = 'This browser cannot reach USB: open Fune in Chrome or Edge';
   async function linkToggle() {
     if (L.state !== 'off' && L.state !== 'lost') { await linkStop(false); return; }
     try {
       let port = null;
       const known = await navigator.serial.getPorts();
       if (known.length === 1) port = known[0];
-      if (!port) port = await navigator.serial.requestPort({});
+      if (!port) port = await window.funePickPort();
+      if (!port) return;   // (the picker closed)
       await linkStart(port);
-    } catch (e) { /* the picker closed */ }
+    } catch (e) { if (e.code === 'nopicker') toast(NOPICK); }
   }
   addEventListener('pagehide', () => { if (window.funeLinked) linkSend('link off'); });   // (a closed tab: the FM-1 lets the notes go at once; else after 3 s)
   if (navigator.serial) { bLink.hidden = false; bLink.classList.add('dim'); bLink.addEventListener('click', () => linkToggle()); }
