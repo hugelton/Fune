@@ -8,6 +8,8 @@
 #include <string.h>
 #include "kreisel.h"
 #include "kreisel_audio.h"
+#include "kreisel_plugin.h"
+#include "web_plugins.h"
 
 #define KA_EXPORT __attribute__((used, visibility("default")))
 #define KA_MAX_FRAMES 1024
@@ -16,7 +18,14 @@ static KAudio audio;
 static KApp app;
 static float out[KA_MAX_FRAMES * 2];
 
-KA_EXPORT void ka_init(uint32_t rate) { k_audio_init(&audio, rate); memset(&app, 0, sizeof app); }
+KA_EXPORT void ka_init(uint32_t rate)
+{
+    static const KDeviceCaps caps = {44100u, 1u << 20, 2000u, K_AUDIO_VOICES, K_NEED_FLOAT};   /* (the screen's module's: kreisel_web.c) */
+    k_plugin_set_caps(&caps);
+    kw_official_plugins();   /* (the same plugins in the same order as the screen's module) */
+    k_audio_init(&audio, rate); memset(&app, 0, sizeof app);
+}
+KA_EXPORT int ka_plugins(void) { return k_plugin_count() - K_ENGINE_COUNT; }   /* (the tests: the plugins registered here) */
 KA_EXPORT uint32_t ka_app_size(void) { return (uint32_t)sizeof app; }
 KA_EXPORT uint8_t *ka_app_ptr(void) { return (uint8_t *)&app; }   /* the page copies the KApp bytes here, then calls ka_sync */
 KA_EXPORT void ka_sync(void) { k_audio_sync(&audio, &app); }

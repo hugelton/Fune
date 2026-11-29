@@ -8,4 +8,4 @@ status = "kept"            # deprecated
 
 [build]
 groups = ["core", "audio", "fx"]
-sources = ["platforms/web/kreisel_audio_web.c"]
+sources = ["platforms/web/kreisel_audio_web.c", "platforms/web/web_plugins.c"]

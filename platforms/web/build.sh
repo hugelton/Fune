@@ -9,15 +9,24 @@ mkdir -p platforms/web/dist
 # what it builds (platforms/targets/): taken first, so a failure (no Python 3.11 tomllib) stops here, said
 WEB_SRC=$(python3 -I tools/kbuild.py web sources); WEB_DEF=$(python3 -I tools/kbuild.py web defines)
 AUD_SRC=$(python3 -I tools/kbuild.py web_audio sources); AUD_DEF=$(python3 -I tools/kbuild.py web_audio defines)
+# the official plugins (extern/fune-plugins, a submodule): each compiled on its own, its kreisel_plugin renamed kplug_<name>, and
+# linked into both modules (web_plugins.c registers them). Each keeps its folder's licence (MPL-2.0 or MIT).
+[ -f extern/fune-plugins/epiano/epiano.c ] || { echo "no extern/fune-plugins: git submodule update --init" >&2; exit 1; }
+mkdir -p platforms/web/dist/obj
+PLUG_OBJ=""
+for p in epiano acid macro ensemble vector; do   # (not MINI: GPL-3.0, it would make the whole module GPL)
+  emcc -O2 -std=gnu11 -c -Isdk -Isrc -Iextern/fune-plugins/$p -Dkreisel_plugin=kplug_$p extern/fune-plugins/$p/$p.c -o platforms/web/dist/obj/$p.o
+  PLUG_OBJ="$PLUG_OBJ platforms/web/dist/obj/$p.o"
+done
 EXPORTS=$(grep -o 'EMSCRIPTEN_KEEPALIVE [a-z0-9_ *]*kw_[a-z0-9_]*' platforms/web/kreisel_web.c | sed 's/.* \**//' | sed 's/^/_/' | paste -sd, -),_malloc,_free   # (malloc: the page hands bytes in, plugins.html)
 emcc -O2 -std=gnu11 -Isrc -Isrc/ui -Ibuild/gen -Ithird_party/pendel-dsp \
-  $WEB_DEF $WEB_SRC \
+  $WEB_DEF $WEB_SRC $PLUG_OBJ \
   -sMODULARIZE=1 -sEXPORT_NAME=KreiselModule -sSINGLE_FILE=1 -sENVIRONMENT=web,node -sALLOW_MEMORY_GROWTH=1 \
   -sEXPORTED_FUNCTIONS="$EXPORTS" -sEXPORTED_RUNTIME_METHODS=cwrap,UTF8ToString,HEAPU8 \
   -o platforms/web/dist/kreisel.js
 echo "built platforms/web/dist/kreisel.js"
 # the sound: the audio host alone, as a standalone WebAssembly module (no glue, no threads) for the AudioWorklet
-emcc -O2 -std=gnu11 -Isrc -Ibuild/gen -Ithird_party/pendel-dsp $AUD_DEF $AUD_SRC \
+emcc -O2 -std=gnu11 -Isrc -Ibuild/gen -Ithird_party/pendel-dsp $AUD_DEF $AUD_SRC $PLUG_OBJ \
   -sSTANDALONE_WASM=1 --no-entry -sALLOW_MEMORY_GROWTH=0 -sINITIAL_MEMORY=4194304 -sSTACK_SIZE=262144 -sERROR_ON_UNDEFINED_SYMBOLS=0  \
   -o platforms/web/dist/kreisel_audio.wasm
 python3 - <<'PY'

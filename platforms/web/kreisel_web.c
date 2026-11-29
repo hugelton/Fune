@@ -12,6 +12,7 @@
 #include "kreisel_fx.h"
 #include "kreisel_audio.h"
 #include "kreisel_save.h"
+#include "web_plugins.h"
 #include "kreisel_song.h"
 #include "kreisel_io.h"
 #include "kreisel_link.h"
@@ -41,6 +42,7 @@ static int start(const KProfile *p)
     {   /* a browser: room for any plugin built at 44.1 kHz */
         static const KDeviceCaps caps = {44100u, 1u << 20, 2000u, K_AUDIO_VOICES, K_NEED_FLOAT};
         k_plugin_set_caps(&caps);
+        kw_official_plugins();   /* (once: the official plugins built in, web_plugins.c) */
     }
     return rgba && ui_draw_init(p, theme);
 }

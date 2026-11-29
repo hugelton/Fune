@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
 # Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
-"""The app's icons from the owner's drawing (2026-11-13: an anchor). The source: assets/app/icon.svg (full-bleed square, as
+"""The app's icons from the maintainer's drawing (a sailboat). The source: assets/app/icon.svg (full-bleed square, as
 drawn), rendered once to assets/app/icon-1024.png (rsvg-convert -w 1024 -h 1024 assets/app/icon.svg -o assets/app/icon-1024.png).
 
   gen_app_icon.py all           every icon below from icon-1024.png

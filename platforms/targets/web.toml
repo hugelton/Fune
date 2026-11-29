@@ -18,4 +18,4 @@ add = ["no_sleep", "no_learn", "menu_tracker", "engine_list", "page_words", "pag
 
 [build]
 groups = ["core", "audio", "fx", "ui"]   # (audio: the core names its tables, the drum lanes' notes and the built-in engines; the sound itself runs in the worklet's module)
-sources = ["platforms/web/kreisel_web.c"]
+sources = ["platforms/web/kreisel_web.c", "platforms/web/web_plugins.c"]   # (and the official plugins' objects: build.sh)
