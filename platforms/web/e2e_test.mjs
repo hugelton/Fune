@@ -292,7 +292,7 @@ for (const size of Object.keys(SIZES)) {
     };
     let buf = '';
     const makePort = () => ({
-      async open() {}, async setSignals() {}, async close() {},
+      async open() {}, async setSignals() {}, async close() { await new Promise(r => setTimeout(r, 30)); },   // (a real port takes a moment to close)
       readable: new ReadableStream({ start(ctl) { dev.out = ctl; } }),
       writable: new WritableStream({ write(chunk) { buf += new TextDecoder().decode(chunk); let i; while ((i = buf.indexOf('\r')) >= 0) { handle(buf.slice(0, i)); buf = buf.slice(i + 1); } } }),
     });
@@ -436,8 +436,10 @@ for (const size of Object.keys(SIZES)) {
   await page.waitForFunction(() => window.funeLink.state() === 'on', null, { timeout: 8000 });
   await page.evaluate(() => window.funeMidi.msg([0x90, 64, 90])); await page.waitForTimeout(150);
   assert.notEqual(await dc('midi_on', 64), 0);
+  await page.evaluate(() => { const b = document.querySelector('[aria-label="Link to an FM-1"]'); window.__marks = []; window.__mo = new MutationObserver(() => window.__marks.push(b.className)); window.__mo.observe(b, { attributes: true }); });
   await page.evaluate(() => window.funeLink.stop()); await page.waitForTimeout(300);
   assert.equal(await dc('midi_on', 64), 0, 'unlinking lets go every note the link turned on');
+  assert.ok(!(await page.evaluate(() => { window.__mo.disconnect(); return window.__marks.join(' '); })).includes('lost'), 'switched off: never shown as a lost cable');
   await page.evaluate(() => window.funeMidi.msg([0x80, 64, 0]));
   await page.evaluate(() => window.funeLink.start(window.__dev.makePort()));
   await page.waitForFunction(() => window.funeLink.state() === 'on', null, { timeout: 8000 });

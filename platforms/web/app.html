@@ -496,6 +496,11 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.ser
     } finally { L.syncing = false; linkMark(was === 'sync' ? 'on' : was === 'off' ? 'on' : was); }
   }
   async function linkStop(lost) {
+    if (L.stopping) return;   // (the read loop ends while this closes the port: not a lost cable)
+    L.stopping = true;
+    try { await linkStop1(lost); } finally { L.stopping = false; }
+  }
+  async function linkStop1(lost) {
     f.link_on(0); f.link_show_clear(); M.linkTx = null; M.linkEv = null; clearInterval(L.ping);
     try { if (!lost && L.w) await Promise.race([linkAsk('link off', 600), new Promise(r => setTimeout(r, 700))]); } catch (e) {}
     try { if (L.r) await L.r.cancel(); } catch (e) {}
