@@ -10,6 +10,7 @@
 /* a tap (touch, a mouse click) at x, y of the screen, as every platform sends it: on the overlays their rows, tabs and actions;
  * on a page the header's page name (the page menu) or a focus target */
 static void tap_act(KApp *a, KActionType t, int x, int y, uint32_t ms) { k_dispatch(a, (KAction){t, x, y, ms}); }
+static void engine_list_open(KApp *app);   /* (the web's engine list, below) */
 struct cur_touch_s cur_touch;   /* (its fields: draw_int.h) */
 static void touch_hides_cursor(const KApp *a, uint32_t ms) { if (!cur_touch.hide) cur_touch.ms = ms; cur_touch.hide = 1; cur_touch.seen = a->act_n; }
 static void tap_body(KApp *a, int x, int y, uint32_t ms);
@@ -104,6 +105,11 @@ static void tap_body(KApp *a, int x, int y, uint32_t ms)
         if (hn >= 0 && a->focus[hn].kind == K_NODE_SOUND) {
             const KRect r = a->focus[hn].bounds;
             a->focused = hn;
+            if (a->lay & K_LAY_ENGINE_LIST) {   /* the web's selector: the name a list, an arrow a step (none at the ends: they are dim) */
+                if (inside(engine_name_r, x, y)) { engine_list_open(a); return; }
+                tap_act(a, K_ACT_TYPE_DELTA, x < r.x + r.w / 2 ? -1 : 1, 0, ms);
+                return;
+            }
             tap_act(a, K_ACT_VALUE_DELTA, x < r.x + r.w / 2 ? -1 : 1, 0, ms);
             return;
         }
@@ -121,12 +127,116 @@ static void tap_body(KApp *a, int x, int y, uint32_t ms)
  * engine's bar), sliding it up turns the value up, down turns it down: a step every 4 px of the canvas (8 physical px on a
  * Switch, whose 1280 x 720 shows 640 x 360 twice). phase 0 down, 1 moved, 2 up */
 static struct { int on, drag, inv, y, x, horiz, ctl; } touch;   /* horiz: a card (wide, low) slides sideways, as its gauge runs */
+static int vtap = -1; static uint32_t vtap_ms;   /* the value tapped last (page, track, item), unturned: a second tap resets it */
+/* D3: a desktop's Shift held: a drag turns a value a step every 16 px (4 otherwise), the wheel a step every 4 notches */
+static int fine, wheel_acc;
+void ui_set_fine(int on) { if (fine != (on != 0)) wheel_acc = 0; fine = on != 0; }
+int ui_fine_on(void) { return fine; }
+#define DRAG_PX (fine ? 16 : 4)
+void ui_touch_cancel(void) { touch.on = 0; touch.drag = 0; }
 /* a mouse's wheel: the value under the pointer turns (a card, a knob, a fader, a song cell, the engine's bar), the tools' row under it
  * (taken first) its first value; over ROLL's grid the rows scroll; a list open (the page menu, the settings): its rows */
+/* a card turned by a pointer (a wheel, a drag) by d: its value, or, while a step is held (STEP, DRUM: k_hold), that step's lock of it
+ * (K_ACT_PARAM_DELTA: the k-th visible card, as a knob turns it) */
+static void turn_card(KApp *a, int hit, int d, uint32_t ms)
+{
+    if (a->hold_step >= 0 && hit >= 0 && hit < a->focus_count && a->focus[hit].kind == K_NODE_PARAM && a->focus[hit].index >= a->win && a->focus[hit].index - a->win < 8) {
+        k_dispatch(a, (KAction){K_ACT_PARAM_DELTA, a->focus[hit].index - a->win, d, ms});
+        return;
+    }
+    k_dispatch(a, (KAction){K_ACT_VALUE_DELTA, d, 0, ms});
+}
+static int ui_track_at(KApp *a, int x, int y)   /* the mixer strip under (x, y), -1 none */
+{
+    int i;
+    for (i = 0; i < K_TRACKS; i++) if (mix_strips[i].w && inside(mix_strips[i], x, y)) return i;
+    (void)a;
+    return -1;
+}
+/* the track under (x, y): a tracker column's head, a mixer strip, a tile (K_NODE_TRACK) of HOME, TRACKS or the mixer; -1 none */
+static int track_under(KApp *a, int x, int y)
+{
+    int i, hit;
+    if (a->rows_view && rows_head_at == now && (a->page == K_PAGE_STEP || a->page == K_PAGE_DRUM || a->page == K_PAGE_ROLL))
+        for (i = 0; i < K_TRACKS; i++) if (rows_head[i].w && inside(rows_head[i], x, y)) return i;
+    if (a->page == K_PAGE_MIXER && (i = ui_track_at(a, x, y)) >= 0) return i;
+    if (K_IS_HOME(a->page) || a->page == K_PAGE_MIXER) {
+        hit = k_hit_focus(a, x, y);
+        if (hit >= 0 && a->focus[hit].kind == K_NODE_TRACK && a->focus[hit].index < K_TRACKS) return a->focus[hit].index;
+    }
+    return -1;
+}
+int ui_track_under(KApp *a, int x, int y) { return track_under(a, x, y); }   /* (a file dropped there: D10) */
+/* ---- a name written in place (D2) ---- */
+static struct { int ask, what, track; KRect r; } ren;
+static void rename_begin(int what, int t, KRect r) { ren.ask = 1; ren.what = what; ren.track = t; ren.r = r; }
+static KRect track_name_rect(KApp *a, int t)   /* where track t's name is: its tile's or strip's tag, its tracker head, else the header's preset */
+{
+    int i;
+    if (a->rows_view && rows_head_at == now && rows_head[t].w) return rows_head[t];
+    for (i = 0; i < a->focus_count; i++) if (a->focus[i].kind == K_NODE_TRACK && a->focus[i].index == t && a->focus[i].bounds.w) return a->focus[i].bounds;
+    return header_preset;
+}
+int ui_rename_at(KApp *a, int x, int y)
+{
+    if (!(prof->input & K_IN_MOUSE) || !(a->lay & K_LAY_NAME_FIELD) || a->name_open) return 0;
+    if (header_preset.w && inside(header_preset, x, y) && !a->menu_open && !a->settings_open && !a->save_open && !a->save_ask) { ctx.open = 0; rename_begin(1, a->track, header_preset); return 1; }
+    if (a->save_open == 1 && !a->save_ask && save_name_r.w && inside(save_name_r, x, y)) { rename_begin(0, a->track, save_name_r); return 1; }
+    return 0;
+}
+int ui_rename_take(KRect *where) { if (!ren.ask) return 0; ren.ask = 0; if (where) *where = ren.r; return 1; }
+const char *ui_rename_text(const KApp *a) { return ren.what == 0 ? a->song_name : ren.track >= 0 && ren.track < K_TRACKS ? a->preset_name[ren.track] : ""; }
+void ui_rename_set(KApp *a, const char *name, int keep, uint32_t ms)
+{
+    const char *now_s;
+    int i, n = 0;
+    if (!keep || !name) return;
+    while (name[n] && n < K_NAME_LEN) n++;
+    while (n > 0 && name[n - 1] == ' ') n--;   /* (no spaces at its end) */
+    now_s = ui_rename_text(a);
+    for (i = 0; i < n; i++)   /* a letter at a time, as the core's command (the link carries each) */
+        if (now_s[i] != name[i]) k_dispatch(a, (KAction){K_ACT_NAME, ren.what | ren.track << 4, i << 8 | (uint8_t)name[i], ms});
+    if ((int)strlen(ui_rename_text(a)) > n) k_dispatch(a, (KAction){K_ACT_NAME, ren.what | ren.track << 4, n << 8, ms});
+}
+const char *ui_popup_label(int i) { return ctx.open && i >= 0 && i < ctx.n ? ctx.it[i].label : ""; }
+const char *ui_tip_at(KApp *a, int x, int y)
+{
+    int i, hit;
+    const char *t = 0;
+    if (ctx.open || a->menu_open || a->settings_open || a->save_open || a->save_ask || a->name_open) return "";
+    if (header_master.w && inside(header_master, x, y)) return k_tip_named("volume");
+    for (i = 0; i < hdr_tn; i++) if (inside(hdr_tgt[i], x, y)) {
+        switch (hdr_kind[i]) {
+        case HT_TRACK: t = k_tip_named("track"); break;
+        case HT_PLAY: t = k_tip_named("play"); break;
+        case HT_PRESET: t = k_tip_named("preset"); break;
+        case HT_TEMPO: t = k_tip_named("tempo"); break;
+        case HT_MASTER: t = k_tip_named("volume"); break;
+        case HT_TOOLS: t = k_tip_named("tools"); break;
+        case HT_PAGE: t = k_tip_named("menu"); break;
+        default: break;
+        }
+        return t ? t : "";
+    }
+    if (ui_hit_header(x, y)) return "";
+    if (a->rows_view && rows_head_at == now && (a->page == K_PAGE_STEP || a->page == K_PAGE_DRUM || a->page == K_PAGE_ROLL))
+        for (i = 0; i < K_TRACKS; i++) if (rows_head[i].w && inside(rows_head[i], x, y)) return k_tip_named("strip");
+    hit = k_hit_focus(a, x, y);
+    if (hit < 0) return a->page == K_PAGE_MIXER && ui_track_at(a, x, y) >= 0 ? k_tip_named("strip") : "";
+    if (a->focus[hit].kind == K_NODE_SOUND) return k_tip_named("engine");
+    if (a->focus[hit].kind == K_NODE_TRACK) return k_tip_named("strip");
+    if (a->focus[hit].kind == K_NODE_PARAM) t = k_tip_full(ui_item_name(a, a->page, a->focus[hit].index));
+    return t ? t : "";
+}
 void ui_wheel(KApp *a, int x, int y, int d, uint32_t ms)
 {
     int hit;
     if (!d) return;
+    if (fine) {   /* (Shift: four notches a step) */
+        wheel_acc += d;
+        if (wheel_acc > -4 && wheel_acc < 4) return;
+        d = wheel_acc / 4; wheel_acc %= 4;
+    }
     if (header_master.w && inside(header_master, x, y)) { k_dispatch(a, (KAction){K_ACT_MASTER_DELTA, 2 * d, 0, ms}); return; }   /* the header's level knob, whatever is open */
     if (a->menu_open || a->settings_open || a->save_open || a->save_ask || a->name_open) { k_dispatch(a, (KAction){d > 0 ? K_ACT_FOCUS_PREV : K_ACT_FOCUS_NEXT, 0, 0, ms}); return; }
     if (a->tools_open && (prof->input & K_IN_MOUSE)) {   /* the open tool's slider: its value */
@@ -147,7 +257,7 @@ void ui_wheel(KApp *a, int x, int y, int d, uint32_t ms)
     hit = k_hit_focus(a, x, y);
     if (hit >= 0 && (a->focus[hit].kind == K_NODE_PARAM || a->focus[hit].kind == K_NODE_SCENE || a->focus[hit].kind == K_NODE_SOUND)) {
         a->focused = hit;
-        k_dispatch(a, (KAction){K_ACT_VALUE_DELTA, d, 0, ms});
+        turn_card(a, hit, d, ms);
         touch_hides_cursor(a, ms);
     } else if (a->page == K_PAGE_ROLL && !k_is_drum(a, a->track)) ui_roll_scroll(a, d);
 }
@@ -156,7 +266,8 @@ void ui_wheel(KApp *a, int x, int y, int d, uint32_t ms)
 static int hov_x = -1, hov_y = -1, hov_down;   /* the pointer (ui_hover) */
 struct pad_s pad;   /* (its fields: draw_int.h) */
 static int pad_on;   /* the last input was a pad's (or the keys'): its row lit in a list, the pointer's not */
-enum { CA_SEP, CA_RESET, CA_COPY, CA_PASTE, CA_TOOL, CA_FX, CA_FACTORY, CA_USER, CA_HEAD, CA_EDIT, CA_TRACK, CA_BPM, CA_CLOCK, CA_SWING, CA_PAGE };
+enum { CA_SEP, CA_RESET, CA_COPY, CA_PASTE, CA_TOOL, CA_FX, CA_FACTORY, CA_USER, CA_HEAD, CA_EDIT, CA_TRACK, CA_BPM, CA_CLOCK, CA_SWING, CA_PAGE, CA_ENGINE,
+       CA_T_NAME, CA_T_SOUND, CA_T_TOOL, CA_T_MUTE, CA_T_SOLO };   /* (a track's menu, D4: ctx.track the track) */
 struct ctx_s ctx;   /* (its fields: draw_int.h) */
 int ui_edit(KApp *a, int op, uint32_t ms);   /* a value copied (any value: pasted within the range of the one it goes to) */
 static void ctx_add(const char *label, int act, int arg, int on)
@@ -173,6 +284,13 @@ static void ctx_fx_list(KApp *a, int slot)   /* the effects, the one in the slot
     ctx.slot = slot;
     for (e = 0; e <= k_effect_count(); e++) { ctx_add(fx_name(e), CA_FX, e, e == cur); ctx.it[ctx.n - 1].icon = fx_icon(e); }
 }
+static void ctx_engine_list(KApp *a)   /* the engines to pick from, the track's marked (the web's selector: its name) */
+{
+    int i;
+    for (i = 0; i < k_engine_count(); i++) ctx_add(k_engine_long_name(i), CA_ENGINE, i, a->sound[a->track] == i);
+}
+static void ctx_show(int x, int y);
+static void engine_list_open(KApp *a) { ctx.n = 0; ctx.item = -1; ctx.page = a->page; ctx_engine_list(a); ctx_show(engine_name_r.x, engine_name_r.y + engine_name_r.h); }
 static void ctx_preset_list(KApp *a)   /* the track's engine's factory presets, then the user presets (any engine: it goes with them) */
 {
     const int t = a->track, nf = k_track_missing(a, t) ? 0 : k_factory_count(k_engine_uid(a->sound[t]));
@@ -222,12 +340,13 @@ static void ctx_page_list(KApp *a)   /* a desktop's page icon: the pages, as a l
     int i, n;
     a->menu_group = K_GROUP_ALL;
     n = k_menu_count(a);
-    for (i = 0; i < n; i++) { const KPage q = k_menu_page(a, i); ctx_add(k_page_name(q), CA_PAGE, (int)q, q == a->page); }
+    for (i = 0; i < n; i++) { const KPage q = k_menu_page(a, i); if (k_menu_tracker(a, i)) ctx_add("Tracker", CA_PAGE, 1000 + (int)q, a->rows_view); else ctx_add(track_page_name(a, q), CA_PAGE, (int)q, q == a->page && !a->rows_view); }
     a->menu_group = g;
 }
 /* a desktop's tempo, clicked: a balloon with controls in it: the tempo large, its slider, the swing's under it */
 static struct { int open, drag; KRect box, sl[2]; } tp;
 int ui_tempo_open(void) { return tp.open; }
+void ui_tempo_close(void) { tp.open = 0; tp.drag = -1; }
 static void tp_set(KApp *a, int which, int x)
 {
     const KRect r = tp.sl[which];
@@ -295,11 +414,10 @@ int ui_context(KApp *a, int x, int y, uint32_t ms)
         int kind = 0, idx = 0;
         if (a->page == K_PAGE_SONG) {
             for (c = 0; c < K_SONG_VIS; c++) if (song_col_hdr[c].w && inside(song_col_hdr[c], x, y)) { kind = 1; idx = a->song_off + c; }
-            for (t = 0; t < K_TRACKS; t++) if (song_row_hdr[t].w && inside(song_row_hdr[t], x, y)) { kind = 2; idx = t; }
-            if (kind) k_select(a, kind == 1 ? K_SEL_SCENE : K_SEL_ROW, idx);
+            if (kind) k_select(a, K_SEL_SCENE, idx);
         } else for (c = 0; c < K_LANES; c++) if (lane_lab[c].w && inside(lane_lab[c], x, y)) { kind = 3; k_dispatch(a, (KAction){K_ACT_LANE_SELECT, c, 0, ms}); k_select(a, K_SEL_LANE, c); }
         if (kind) {
-            const char *what = kind == 1 ? "scene" : kind == 2 ? "track" : "lane";
+            const char *what = kind == 1 ? "entry" : "lane";
             char l1[24], l2[24], l3[24];
             snprintf(l1, sizeof l1, "Copy %s", what); snprintf(l2, sizeof l2, "Paste %s", what); snprintf(l3, sizeof l3, "Clear %s", what);
             ctx_add(l1, CA_EDIT, 0, 0); ctx_add(l2, CA_EDIT, 1, 0); ctx_add(l3, CA_EDIT, 2, 0);
@@ -318,6 +436,27 @@ int ui_context(KApp *a, int x, int y, uint32_t ms)
                 if (t != a->track) k_dispatch(a, (KAction){K_ACT_TRACK_DELTA, t - a->track, 0, ms});
                 ctx.item = c; break;
             }
+        }
+    }
+    if (ctx.item < 0 && (prof->input & K_IN_MOUSE)) {   /* a track (a strip, a tile, a tracker head): its menu (D4) */
+        hit = k_hit_focus(a, x, y);
+        t = hit >= 0 && a->focus[hit].kind == K_NODE_PARAM ? -1 : track_under(a, x, y);
+        if (t >= 0) {
+            char nm[24];
+            int u;
+            ctx.track = t;
+            ctx_add("Sound", CA_T_SOUND, 0, 0);
+            if (a->lay & K_LAY_NAME_FIELD) ctx_add("Name", CA_T_NAME, 0, 0);
+            ctx_add("", CA_SEP, 0, 0);
+            ctx_add("Copy sound", CA_T_TOOL, K_TOOL_SN_COPY, 0);
+            ctx_add("Paste sound", CA_T_TOOL, K_TOOL_SN_PASTE, 0);
+            for (u = 0; u < K_TRACKS; u++) if (u != t) { snprintf(nm, sizeof nm, "Duplicate to %d", u + 1); ctx_add(nm, CA_T_TOOL, K_TOOL_SN_DUP | u << 8, 0); }
+            ctx_add("Clear notes", CA_T_TOOL, K_TOOL_CLEAR | 1 << 8, 0);
+            ctx_add("", CA_SEP, 0, 0);
+            ctx_add("Mute", CA_T_MUTE, 0, (a->mute >> t) & 1);
+            ctx_add("Solo", CA_T_SOLO, 0, (a->solo >> t) & 1);
+            ctx_show(x, y);
+            return ctx.open;
         }
     }
     if (ctx.item < 0) {
@@ -362,7 +501,20 @@ int ui_popup_click(KApp *a, int x, int y, uint32_t ms)
         case CA_BPM: k_param_set(a, K_PAGE_CLOCK, 0, ctx.it[i].arg); break;
         case CA_CLOCK: k_param_set(a, K_PAGE_CLOCK, 2, ctx.it[i].arg); break;
         case CA_SWING: k_param_set(a, K_PAGE_CLOCK, 1, ctx.it[i].arg); break;
-        case CA_PAGE: k_open_page(a, (KPage)ctx.it[i].arg); break;
+        case CA_ENGINE: {   /* the engine as ALGORITHM turns it, a step at a time (the link sends each) */
+            int d = ctx.it[i].arg - a->sound[a->track];
+            while (d) { k_dispatch(a, (KAction){K_ACT_TYPE_DELTA, d > 0 ? 1 : -1, 0, ms}); d += d > 0 ? -1 : 1; }
+            k_balloon_show(&a->balloon, K_BALLOON_PRESET, ms);
+            break; }
+        case CA_PAGE: if (ctx.it[i].arg >= 1000) k_open_tracker(a); else k_open_page(a, (KPage)ctx.it[i].arg); break;
+        case CA_T_SOUND: case CA_T_NAME: case CA_T_TOOL:   /* a track's: that track taken first (the tools work on the track in hand) */
+            if (ctx.track != a->track && ctx.track < K_TRACKS) k_dispatch(a, (KAction){K_ACT_TRACK_DELTA, ctx.track - a->track, 0, ms});
+            if (ctx.it[i].act == CA_T_SOUND) { a->rows_view = 0; k_open_page(a, K_PAGE_SOUND); }
+            else if (ctx.it[i].act == CA_T_NAME) rename_begin(1, ctx.track, track_name_rect(a, ctx.track));
+            else k_seq_tool(a, (KTool)(ctx.it[i].arg & 255), ctx.it[i].arg >> 8, 0);
+            break;
+        case CA_T_MUTE: k_mute_toggle(a, ctx.track); break;
+        case CA_T_SOLO: k_solo_toggle(a, ctx.track); break;
         default: break;
         }
         if (ctx.item >= 0 && ctx.item < 64 && ctx.it[i].act != CA_TOOL && ctx.it[i].act != CA_FX && ctx.it[i].act != CA_EDIT && ctx.it[i].act < CA_TRACK) { a->touched |= (uint64_t)1 << ctx.item; a->touch_ms[ctx.item] = ms; }
@@ -437,15 +589,43 @@ static KRect hover_rect(KApp *a, int x, int y)
     i = k_hit_focus(a, x, y);
     return i >= 0 ? a->focus[i].bounds : none;
 }
+/* what the wheel turns under the pointer (D9): 0 nothing (a press only), 1 a value (a card, the engine's bar, a song cell), 2 a round knob
+ * (the header's level, the mixer's knobs of the strip in hand) */
+static int hover_wheel(KApp *a, int x, int y)
+{
+    int i, c;
+    if (x < 0 || a->tools_open || a->menu_open || a->settings_open || a->save_open || a->save_ask || a->name_open || (rail.w && inside(rail, x, y))) return 0;
+    if (header_master.w && inside(header_master, x, y)) return 2;
+    if (ui_hit_header(x, y)) return 0;
+    if (a->page == K_PAGE_MIXER && mix_ctl_at == now)
+        for (c = 1; c < 4; c++) if (mix_ctl[a->track][c].w && inside(mix_ctl[a->track][c], x, y)) return 2;
+    i = k_hit_focus(a, x, y);
+    return i >= 0 && (a->focus[i].kind == K_NODE_PARAM || a->focus[i].kind == K_NODE_SCENE || a->focus[i].kind == K_NODE_SOUND) ? 1 : 0;
+}
 void draw_hover(KApp *a)
 {
     KRect r;
+    int w;
     if (!(prof->input & K_IN_MOUSE) || hov_down || hov_x < 0) return;
     r = hover_rect(a, hov_x, hov_y);
     if (r.w <= 0 || r.h <= 0) return;
+    w = hover_wheel(a, hov_x, hov_y);
+    if (w == 2) {   /* a knob: a ring round it lit in the track's colour (the wheel turns it) */
+        const int rad16 = ((r.w < r.h ? r.w : r.h) + 1) * 8, cx16 = (2 * r.x + r.w) * 8, cy16 = (2 * r.y + r.h) * 8;
+        int p[2 * 33], k;
+        for (k = 0; k <= 32; k++) {
+            const uint32_t ph = (uint32_t)k << 27;
+            p[2 * k] = cx16 + (int)(((int64_t)rad16 * g_isin(ph + 0x40000000u)) >> 14);
+            p[2 * k + 1] = cy16 + (int)(((int64_t)rad16 * g_isin(ph)) >> 14);
+        }
+        g_curve16(&cv, p, 33, 24, track_hue(a->track));
+        return;
+    }
     if (r.y + r.h <= HEAD_H + 2) { g_rrect_a(&cv, r.x, r.y, r.w, r.h, 6, th.text, 22); return; }   /* (the header's: its buttons all the bar's height, as they are) */
     g_rrect_a(&cv, r.x - 2, r.y - 2, r.w + 4, r.h + 4, 6, th.text, 22);   /* (a veil of the text's colour: light on dark, dark on light) */
+    if (w == 1) g_rrect_a_under(&cv, r.x - 3, r.y - 3, r.w + 6, r.h + 6, 7, track_hue(a->track), 255, r.x - 2, r.y - 2, r.w + 4, r.h + 4, 6);   /* a value: its edge lit in the track's colour (the wheel turns it) */
 }
+int ui_hover_wheel(KApp *a) { return (prof->input & K_IN_MOUSE) && !hov_down ? hover_wheel(a, hov_x, hov_y) : 0; }   /* (for the tests: what the ring says) */
 /* the pointer moved to (x, y) (-1: it left the window), its button down or not: 1 when what it is over changed (draw again) */
 int ui_hover(KApp *a, int x, int y, int down)
 {
@@ -480,6 +660,49 @@ int ui_reset_at(KApp *a, int x, int y, uint32_t ms)
     touch_hides_cursor(a, ms);
     return 1;
 }
+/* a desktop's double click (D1, D3): on a value, its default (as option-click); on a track (a mixer strip, a tile of HOME or TRACKS, a
+ * tracker column's head), that track's Sound. 1 when it was taken (the second click goes no further) */
+int ui_double(KApp *a, int x, int y, uint32_t ms)
+{
+    int t = -1, i, hit;
+    if (!(prof->input & K_IN_MOUSE) || ctx.open || tp.open || a->menu_open || a->settings_open || a->tools_open || a->save_open || a->save_ask ||
+        a->name_open || a->live.page || y < HEAD_H || ui_hit_header(x, y) || (rail.w && inside(rail, x, y))) return 0;
+    if (ui_reset_at(a, x, y, ms)) return 1;
+    if (a->rows_view && rows_head_at == now && (a->page == K_PAGE_STEP || a->page == K_PAGE_DRUM || a->page == K_PAGE_ROLL))
+        for (i = 0; i < K_TRACKS; i++) if (rows_head[i].w && inside(rows_head[i], x, y)) t = i;
+    if (t < 0 && a->page == K_PAGE_MIXER) for (i = 0; i < K_TRACKS; i++) if (mix_strips[i].w && inside(mix_strips[i], x, y)) t = i;
+    if (t < 0 && (K_IS_HOME(a->page) || a->page == K_PAGE_MIXER)) {
+        hit = k_hit_focus(a, x, y);
+        if (hit >= 0 && a->focus[hit].kind == K_NODE_TRACK) t = a->focus[hit].index;
+    }
+    if (t < 0 || t >= K_TRACKS) return 0;
+    if (t != a->track) k_dispatch(a, (KAction){K_ACT_TRACK_DELTA, t - a->track, 0, ms});
+    a->rows_view = 0;
+    k_open_page(a, K_PAGE_SOUND);
+    touch_hides_cursor(a, ms);
+    return 1;
+}
+/* ---- steps by a mouse (D5): dragged over, they take the first one's new state; a Shift click sets every step from the last one clicked
+ * to this one as that one is now (STEP: the pattern in hand; DRUM: along the lane clicked) ---- */
+static struct { int page, track, idx; } anchor = {-1, -1, -1};
+static int step_is_on(const KApp *a, int idx)
+{
+    const int t = a->track;
+    if (a->page == K_PAGE_DRUM) return idx >= 0 && idx < K_STEPS * K_LANES ? (a->lane_on[t][idx / K_STEPS] >> (idx % K_STEPS)) & 1 : 0;
+    return idx >= 0 && idx < K_STEPS ? (a->steps[t][a->pattern[t] & 3] >> idx) & 1 : 0;
+}
+static void step_paint(KApp *a, int idx, int on, uint32_t ms)   /* one step to on (0, 1), by the core's command */
+{
+    if (a->page == K_PAGE_DRUM) k_lane_step_set(a, a->track, idx / K_STEPS, idx % K_STEPS, on);
+    else if (step_is_on(a, idx) != on) k_dispatch(a, (KAction){K_ACT_STEP_TOGGLE, idx, 0, ms});
+}
+static void step_range(KApp *a, int from, int to, int on, uint32_t ms)
+{
+    const int lane = a->page == K_PAGE_DRUM ? to / K_STEPS : 0;
+    int s0 = from % K_STEPS, s1 = to % K_STEPS, s;
+    if (s0 > s1) { s = s0; s0 = s1; s1 = s; }
+    for (s = s0; s <= s1; s++) step_paint(a, lane * K_STEPS + s, on, ms);
+}
 /* ORGAN's drawbar in hand (touch.ctl, its rectangle drawbar_r: ko_drawbar's bounds): pulled out to where the finger is, 0 in .. 8 */
 static KRect drawbar_r;
 static void slider_to(KApp *a, int k, int x)   /* the open tool's value k where the pointer is along its slider */
@@ -492,8 +715,9 @@ static void slider_to(KApp *a, int k, int x)   /* the open tool's value k where 
 }
 static void drawbar_to(KApp *a, int y, uint32_t ms)
 {
-    const int step = (drawbar_r.h - 33) / 8 > 0 ? (drawbar_r.h - 33) / 8 : 1;
-    int v = (y - (drawbar_r.y + 3 + 8) + step / 2) / step;
+    const int sc = (drawbar_r.w - 6) / 14 > 0 ? (drawbar_r.w - 6) / 14 : 1, p = ((drawbar_r.h - 17) / sc - 16) / 8;   /* (its scale from its width, its pitch from its height: ko_bar_h) */
+    const int step = sc * (p > 0 ? p : KO_PITCH);
+    int v = (y - (drawbar_r.y + 3 + 8 * sc) + step / 2) / step;
     v = v < 0 ? 0 : v > 8 ? 8 : v;
     if (k_param_get(a, K_PAGE_SOUND, touch.ctl) != v) k_param_set(a, K_PAGE_SOUND, touch.ctl, v);   /* (the core's: kept in the drawbar's range, the preset marked changed) */
     a->touched |= (uint64_t)1 << touch.ctl; a->touch_ms[touch.ctl] = ms;
@@ -524,6 +748,16 @@ void ui_touch(KApp *a, int phase, int x, int y, uint32_t ms)
         }
     }
 #endif
+    if (phase == 0 && !a->menu_open && !a->settings_open && !a->tools_open && !a->save_open && !a->save_ask) {   /* the strip (up, or docked on
+                                                 * SONG): a scene launched; a black key a track's mute or solo */
+        int i;
+        for (i = 0; i < 16; i++) if (strip_sq[i].w && inside(strip_sq[i], x, y)) { k_dispatch(a, (KAction){K_ACT_SCENE, i, 0, ms}); return; }
+        for (i = 0; i < 8; i++) if (strip_bk[i].w && inside(strip_bk[i], x, y)) {
+            if (a->group_held == K_GROUP_GLO) k_dispatch(a, (KAction){K_ACT_KEY, 16 + i, 1, ms});   /* (as GLO + the key: no page turn after) */
+            else if (i < 4) k_mute_toggle(a, i); else k_solo_toggle(a, i - 4);
+            return;
+        }
+    }
     if (a->name_open) {   /* NAME: a letter touched takes the cursor; up or down along it, the letter changes (8 px a letter); the
                            * one in hand touched and let go unmoved, the next letter; Cancel and Save as a tap */
         int i;
@@ -553,10 +787,16 @@ void ui_touch(KApp *a, int phase, int x, int y, uint32_t ms)
     }
     if (phase == 0 && (prof->input & K_IN_MOUSE) && !a->menu_open && !a->settings_open && !a->tools_open && !a->save_open && !a->save_ask) {
         int c;
-        if (a->page == K_PAGE_SONG) {   /* a scene's number: its column; a track's chip: its row (a second click: none); elsewhere: none */
+        if (a->page == K_PAGE_SONG) {   /* an entry's number: its column (a second click: none); elsewhere: none */
             for (c = 0; c < K_SONG_VIS; c++) if (song_col_hdr[c].w && inside(song_col_hdr[c], x, y)) { k_select(a, k_selected(a, K_SEL_SCENE) == a->song_off + c ? K_SEL_NONE : K_SEL_SCENE, a->song_off + c); return; }
-            for (c = 0; c < K_TRACKS; c++) if (song_row_hdr[c].w && inside(song_row_hdr[c], x, y)) { k_select(a, k_selected(a, K_SEL_ROW) == c ? K_SEL_NONE : K_SEL_ROW, c); return; }
-        } else if (a->page == K_PAGE_DRUM) {   /* a lane's name: that lane in hand, selected (a copy, a paste take it) */
+        }
+        if (a->rows_view && rows_head_at == now && (a->page == K_PAGE_STEP || a->page == K_PAGE_DRUM || a->page == K_PAGE_ROLL))
+            for (c = 0; c < K_TRACKS; c++) if (rows_head[c].w && inside(rows_head[c], x, y)) {   /* a tracker column's head: that track (D1) */
+                if (c != a->track) k_dispatch(a, (KAction){K_ACT_TRACK_DELTA, c - a->track, 0, ms});
+                touch.on = 0; touch.drag = 0;
+                return;
+            }
+        if (a->page == K_PAGE_DRUM) {   /* a lane's name: that lane in hand, selected (a copy, a paste take it) */
             for (c = 0; c < K_LANES; c++) if (lane_lab[c].w && inside(lane_lab[c], x, y)) { k_dispatch(a, (KAction){K_ACT_LANE_SELECT, c, 0, ms}); k_select(a, K_SEL_LANE, c); return; }
         }
         k_select(a, K_SEL_NONE, 0);   /* (elsewhere: nothing selected) */
@@ -603,11 +843,11 @@ void ui_touch(KApp *a, int phase, int x, int y, uint32_t ms)
         if (touch.drag == 3) goto fader;
     }
     if (touch.drag == 5 && phase == 1 && touch.on) {
-        const int steps = (touch.y - y) / 4;
+        const int steps = (touch.y - y) / DRAG_PX;
         if (steps) {
             k_param_set(a, K_PAGE_MIXER, touch.ctl, k_param_get(a, K_PAGE_MIXER, touch.ctl) + steps);   /* (within its range: the values' table) */
             a->touched |= (uint64_t)1 << touch.ctl; a->touch_ms[touch.ctl] = ms;
-            touch.y -= steps * 4;
+            touch.y -= steps * DRAG_PX;
         }
         return;
     }
@@ -646,6 +886,12 @@ fader:
         const KPage pg = a->page;
         const KNodeKind k = hit >= 0 ? a->focus[hit].kind : K_NODE_STEP;
         static uint32_t tap_ms; static int tap_track = -1;
+        if (hit >= 0 && k == K_NODE_PARAM && !(prof->input & K_IN_MOUSE)) {   /* a value tapped twice: its default (as HOME + its knob; a
+                                                                                * mouse has its double click, ui_double, before this) */
+            const int id = ((int)pg << 16) + (a->track << 10) + a->focus[hit].index;
+            if (id == vtap && (uint32_t)(ms - vtap_ms) < 400u && ui_reset_at(a, x, y, ms)) { vtap = -1; touch.on = 0; touch.drag = 0; return; }
+            vtap = id; vtap_ms = ms;
+        } else vtap = -1;
         if (K_IS_HOME(pg) && hit >= 0 && k == K_NODE_TRACK) {   /* a track tapped twice (a double click): its sequencer */
             const int t = a->focus[hit].index;
             if (t == tap_track && (uint32_t)(ms - tap_ms) < 400u) {
@@ -657,6 +903,12 @@ fader:
             }
             tap_track = t; tap_ms = ms;
         } else tap_track = -1;
+        if ((prof->input & K_IN_MOUSE) && fine && hit >= 0 && k == K_NODE_STEP && (pg == K_PAGE_STEP || pg == K_PAGE_DRUM) && !a->rows_view &&
+            anchor.page == (int)pg && anchor.track == a->track && anchor.idx >= 0) {   /* Shift: the range from the last step clicked (D5) */
+            step_range(a, anchor.idx, a->focus[hit].index, step_is_on(a, anchor.idx), ms);
+            touch.on = 0; touch.drag = 0; touch_hides_cursor(a, ms);
+            return;
+        }
         ui_tap(a, x, y, ms);
         touch.on = 1; touch.y = y;
         touch.drag = hit >= 0 && a->page == pg && !a->menu_open && !a->settings_open && !a->save_open && !a->save_ask &&
@@ -671,21 +923,27 @@ fader:
             const int idx = a->focus[hit].index;
             touch.drag = 9; touch.x = idx; touch.ctl = (a->lane_on[a->track][idx / K_STEPS] >> (idx % K_STEPS)) & 1;
         }
+        if ((prof->input & K_IN_MOUSE) && hit >= 0 && k == K_NODE_STEP && pg == K_PAGE_STEP && a->page == pg && !a->rows_view) {   /* a mouse on STEP: the same (D5) */
+            const int idx = a->focus[hit].index;
+            touch.drag = 9; touch.x = idx; touch.ctl = step_is_on(a, idx);
+        }
+        if (hit >= 0 && k == K_NODE_STEP && a->page == pg && (pg == K_PAGE_STEP || pg == K_PAGE_DRUM)) { anchor.page = (int)pg; anchor.track = a->track; anchor.idx = a->focus[hit].index; }
     } else if (phase == 1 && touch.on && touch.drag == 9) {
         const int h2 = k_hit_focus(a, x, y);
         if (h2 >= 0 && a->focus[h2].kind == K_NODE_STEP && a->focus[h2].index != touch.x) {
             const int idx = a->focus[h2].index, l = idx / K_STEPS, st = idx % K_STEPS;
-            k_lane_step_set(a, a->track, l, st, touch.ctl);   /* (it takes the state the first step got) */
+            if (a->page == K_PAGE_DRUM) k_lane_step_set(a, a->track, l, st, touch.ctl);   /* (it takes the state the first step got) */
+            else step_paint(a, idx, touch.ctl, ms);
             touch.x = idx;
         }
     } else if (phase == 1 && touch.on && touch.drag == 6) {
-        drawbar_to(a, y, ms);
+        drawbar_to(a, y, ms); vtap = -1;
     } else if (phase == 1 && touch.on && touch.drag && touch.horiz) {   /* a card, the engine's bar: right is more */
-        const int steps = (x - touch.x) / 4;
-        if (steps) { k_dispatch(a, (KAction){K_ACT_VALUE_DELTA, steps, 0, ms}); touch.x += steps * 4; touch_hides_cursor(a, ms); }
+        const int steps = (x - touch.x) / DRAG_PX;
+        if (steps) { turn_card(a, a->focused, steps, ms); touch.x += steps * DRAG_PX; touch_hides_cursor(a, ms); vtap = -1; }
     } else if (phase == 1 && touch.on && touch.drag) {
-        const int steps = (touch.y - y) / 4;
-        if (steps) { k_dispatch(a, (KAction){K_ACT_VALUE_DELTA, touch.inv ? -steps : steps, 0, ms}); touch.y -= steps * 4; touch_hides_cursor(a, ms); }
+        const int steps = (touch.y - y) / DRAG_PX;
+        if (steps) { turn_card(a, a->focused, touch.inv ? -steps : steps, ms); touch.y -= steps * DRAG_PX; touch_hides_cursor(a, ms); vtap = -1; }
     } else if (phase == 2) touch.on = 0;
 }
 /* ---- a pad: the d-pad walks the grid (the page's targets, or the header's parts); A tapped presses what is under the

@@ -59,22 +59,15 @@ int ui_param_icon(KPage page, int index)
 int engine_icon(int k)
 {
     static const short I[K_ENGINE_COUNT] = {GI_ENG_ANALOG, GI_ENG_PHASE, GI_ENG_TRIO, GI_ENG_LOFI, GI_ENG_WHEEL,
-#if K_WITH_ENSEMBLE
-                                            GI_P_WAVE,
-#endif
-#if K_WITH_VECTOR
-                                            GI_P_WAVE,
-#endif
-                                            GI_ENG_PHASE, GI_P_NOISE};   /* (the table's order) */
+                                            GI_ENG_PHASE, GI_P_GENERIC, GI_P_NOISE};   /* (the table's order; Formant: the owner draws its icon) */
     return (unsigned)k < K_ENGINE_COUNT ? I[k] : GI_P_GENERIC;
 }
 /* the preset of a track that plays none (no factory or user preset picked): INIT, as a synth's init patch (the names each
  * track once had, "Sub Bass" and so on, read as presets that were not there: 2026-11-07); a plugin: its name */
 const char *preset_name(int engine, int track)
 {
-    (void)track;
-    if ((unsigned)engine >= K_ENGINE_COUNT) return k_engine_at(engine)->name;
-    return "INIT";
+    (void)track; (void)engine;
+    return "INIT";   /* (a plugin's too, 2026-11-23: its name is the selector's beside it) */
 }
 /* a track's engine and preset as shown: a plugin missing says NO PLUGIN, and its id where the preset goes */
 const char *gone_word(const KApp *a, int t) { return k_track_newer(a, t) ? "Update" : "No plugin"; }   /* (a newer version named) */
@@ -151,6 +144,7 @@ const char *ui_item_name(const KApp *a, KPage page, int i)
         return i >= 0 && i < 12 ? N[i & 3] : "";
     }
     if (a && drum_track(a) && page == K_PAGE_LFO && i >= 4 && i < 8) { static const char *const N[4] = {"PIT", "TONE", "DCAY", "LVL"}; return N[i & 3]; }
+    if (a && page == K_PAGE_LFO) i = k_lfo_slot(a, i);   /* (an engine's own targets: the Formant's) */
     if (k_page_desc(page)) return (page == K_PAGE_CLOCK || page == K_PAGE_SONG) && (i < 0 || i >= 3) ? "" : k_page_desc(page)[i].label;   /* LFO, ARP, SCL, CLOCK: the descriptor's
                                                  * (the clock's three: the fourth is STEP's and DRUM's chance) */
     if (page == K_PAGE_SOUND && i >= k_engine_at(a->sound[a->track])->page2) return "";   /* past its SOUND half */
@@ -190,6 +184,7 @@ int ui_item_icon(const KApp *a, KPage page, int i)
     int t;
     if (a) page = k_item_page(a, page, &i);
     if (phase_env_track(a) && (page == K_PAGE_ENV1 || page == K_PAGE_ENV2)) return i >= 0 && i < 12 ? ui_param_icon(K_PAGE_ENV1, i & 3) : -1;
+    if (a && page == K_PAGE_LFO) i = k_lfo_slot(a, i);
     if (k_page_desc(page)) return k_page_desc(page)[i].label[0] ? label_icon(k_page_desc(page)[i].label) : -1;
     if (K_IS_HOME(page) && i < 4) return ui_item_name(a, page, i)[0] ? label_icon(ui_item_name(a, page, i)) : -1;
     if (page == K_PAGE_SOUND) return i >= k_engine_at(a->sound[a->track])->nparams ? -1 : label_icon(k_engine_at(a->sound[a->track])->edit[i].label);
@@ -210,6 +205,12 @@ static uint32_t exp_v(int v, int32_t off24, int32_t sl20, int q)
     return g_exp2(off24 + (m / 127) * 16 + ((m % 127) * 16 + 63) / 127, q);
 }
 /* the value as text, and its unit ("" for none); returns 0 when the item is not a number (an insert's effect, an empty slot) */
+/* ROLL's Time (step * 12 + nudge): the step (1..16), and the twelfths off it: 5, 5+3, 5-2 */
+void k_time12_text(char *b, size_t n, int v)
+{
+    const int s = (v < -5 ? -5 : v > 186 ? 186 : v) + 5, st = s / 12, w = s - st * 12 - 5;
+    if (w) snprintf(b, n, "%d%+d", st + 1, w); else snprintf(b, n, "%d", st + 1);
+}
 /* a value by its descriptor's format: a percentage of 0..127, a cutoff in Hz, a rate in Hz, a time, a note, a name ...; 0: not a number */
 static int format_desc(const KParamDesc *d, int v, char *b, size_t n, const char **unit)
 {
@@ -240,6 +241,7 @@ static int format_desc(const KParamDesc *d, int v, char *b, size_t n, const char
     case KF_SEMI: if (v > 0) snprintf(b, n, "+%d", v); else snprintf(b, n, "%d", v); *unit = "st"; return 1;
     case KF_NOTE: { static const char *const NN[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"}; snprintf(b, n, "%s", NN[(v % 12 + 12) % 12]); return 0; }
     case KF_BPM: snprintf(b, n, "%d", v); *unit = "BPM"; return 1;
+    case KF_TIME12: k_time12_text(b, n, v); *unit = ""; return 1;
     case KF_STEPS: snprintf(b, n, "%d", v + 1); *unit = "/16"; return 1;
     case KF_LINK_FENV: snprintf(b, n, "%+d", (v - 50) * 2); *unit = "%"; return 1;   /* the host's ENV -> filter, 50 none */
     case KF_CENTER: snprintf(b, n, v == d->def ? "0" : "%+d", v - d->def); *unit = d->unit ? d->unit : ""; return 1;   /* - 0 +, the default 0 */
@@ -272,8 +274,11 @@ void db_text(int v, char *b, size_t n)
 /* an item's value as text, by its entry in the values' table (k_param_props: its format, an engine's or an effect's own) */
 int ui_item_value(const KApp *a, KPage page, int i, char *b, size_t n, const char **unit)
 {
-    const int v = k_param_get(a, page, i);
-    const KParamRef r = k_param_ref(a, page, i);
+    return ui_ref_value(a, k_param_ref(a, page, i), k_param_get(a, page, i), b, n, unit);
+}
+/* value v of the item r stands for, as text (a step's lock: its value, not the track's) */
+int ui_ref_value(const KApp *a, KParamRef r, int v, char *b, size_t n, const char **unit)
+{
     KParamProps p;
     if (!k_param_props(a, r, &p) || (r.view & K_V_NOSHOW)) { b[0] = 0; *unit = ""; return 0; }   /* (no plugin, past the engine's, an empty row) */
     switch (p.d.fmt) {

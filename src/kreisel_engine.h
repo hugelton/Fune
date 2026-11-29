@@ -3,6 +3,7 @@
 #ifndef KREISEL_ENGINE_H
 #define KREISEL_ENGINE_H
 #include <stdint.h>
+struct KDraw;   /* (kreisel_plugin_ui.h: what a picture draws with) */
 
 /* What an engine offers the UI: its two pages and eight parameters, as the Felucca-Engines (MIT) describe them
  * (tools/gen_engines.py reads them into engines_data.c). The formats keep Felucca-Engines' meanings and order. */
@@ -14,7 +15,8 @@ enum { KF_INT, KF_PCT, KF_BIPCT, KF_TIME, KF_LFOHZ, KF_CUTOFF, KF_DB, KF_SEMI, K
        KF_FADER,       /* (the host's: the values' table) a level in dB, K_LEVEL_0DB 0 dB (the mixer, HOME's LEVEL, a bus's RTN) */
        KF_COLOR,       /* (the host's) a track's colour, a name of the palette */
        KF_FXTYPE,      /* (the host's) an insert's effect, by its name (0 NONE) */
-       KF_FXDIV };     /* (the host's) an effect's 0..100 standing for a note division, 1/32 .. 1/1 (a synced TIME or RATE) */
+       KF_FXDIV,       /* (the host's) an effect's 0..100 standing for a note division, 1/32 .. 1/1 (a synced TIME or RATE) */
+       KF_TIME12 };    /* (the host's) ROLL's Time: step * 12 + nudge, -5 .. 186, shown as the step (1..16) and the twelfths off it: 5, 5+3, 5-2 */
 /* KF_LINK_FENV (Kreisel's) not the engine's own: the slot stands for the host's ENV 1 -> filter amount (ENV DEST FLT, 0..100,
  * 50 none), which the host turns there; an engine declares where it shows among its own */
 
@@ -52,23 +54,41 @@ typedef struct {
     uint8_t page2;                /* where its EDIT page starts: edit[0 .. page2-1] on SOUND (after ENGINE), the rest on EDIT */
     uint8_t nomod;                /* K_NOMOD_*: the host's modulations it does not read (ENV 1's and the LFO's FLT, SHP): shown dim; 0 all */
     uint8_t gate;                 /* 1: it plays a gate of its own (on at once, held, a short release: an organ); the track's ENV pages are not read */
+    /* K13: its face on a TRACKS tile, drawn from its values (edit[], n of them) through the host's KDraw
+     * (the frame g->w x g->h; K_COL_* are the track's tints, K_COL_ACCENT lit while it sounds); level: how loud it just sounded,
+     * 0..100. Integers only. 0: none (the tile shows the notes). Read through k_engine_tile only: a plugin's descriptor may have been
+     * built before this field (its KEngine ends at gate), so the host never reads it from one */
+    void (*tile)(const struct KDraw *g, const int16_t *values, int n, int level);
 } KEngine;
 #define K_NOMOD_FILTER 1u         /* it reads no cutoff modulation (no filter, nothing in its place) */
 #define K_NOMOD_SHAPE 2u          /* it reads no shape modulation */
+#define K_NO_AMP_PAGE 4u          /* it has no amplitude envelope page (ENV 1: the page key skips it): the host plays a fixed envelope, its attack and release set by
+                                   * the engine's last value (edit[nparams - 1], 0 .. 127: 0 quick on and off, up slow onset and a long tail), the decay 50, sustain 100.
+                                   * ENV 1's routings (ENV to pitch, filter, shape) go with the page: none. (A wide screen keeps its one ENV page, with both envelopes.) */
+#define K_LFO_OWN 8u              /* its LFO page offers the engine's own targets, a depth each (K_LFO_OWN_N, the LFO page's items 4 .. 10; kept at
+                                   * its slots K_LFO_OWN_SLOT ..): the engine reads them as its parameters edit[nparams ..] (P_E0 + nparams ..) */
+#define K_LFO_OWN_N 7             /* (how many: the Formant's Vowel, Shift, Res, Breath, Tone, Pitch, Level) */
+#define K_LFO_OWN_SLOT 9          /* the LFO page's storage slot of the first of them (the plain ones, 0 .. 8, stay as they are) */
 
-#ifndef K_WITH_VECTOR
-#define K_WITH_VECTOR 0           /* VECTOR (a 2D wavetable morph) is not in the MVP (2026-11-06): 1 builds it in (tools/gen_engines.py WITH_VECTOR alike) */
-#endif
-#ifndef K_WITH_ENSEMBLE
-#define K_WITH_ENSEMBLE 0         /* ENSEMBLE (divide-down strings) is out of the MVP (2026-11-07, 0.0.1 Beta): 1 builds it in (tools/gen_engines.py WITH_ENSEMBLE alike) */
-#endif
-#define K_ENGINE_COUNT (7 + K_WITH_ENSEMBLE + K_WITH_VECTOR)   /* the built-in engines: ANALOG PHASE TRIO LOFI ORGAN (Kreisel's own, in the owner's order), ENSEMBLE (VECTOR) FM2, then DRUM; k_engine_count() with the plugins */
+/* ENSEMBLE and VECTOR, built in until 2026-11-22 (switched off since 2026-11-06/07), are outside plugins now: extern/fune-plugins/ensemble,
+ * extern/fune-plugins/vector (tests/ens_vec_plugin_test.c: the same sound) */
+#define K_ENGINE_COUNT 8          /* the built-in engines: ANALOG PHASE TRIO LOFI ORGAN (Kreisel's own, in the owner's order), FM2 FORMANT, then DRUM; k_engine_count() with the plugins */
 extern const KEngine K_ENGINE[K_ENGINE_COUNT];
+/* Outside plugins the registry holds beside the built-in engines: a device gives its own count in its target file (platforms/targets,
+ * the FM-1 and the SMK-37 keep 8, their RAM); 16 where none is given (the desktop, the Zero, the web: the Sampler, Granular and SF2
+ * of a K_WITH_SAMPLES build take three of them). K_ENGINE_MAX sizes KApp.eng_mem; KApp.eng_mem_set keeps a bit for each. */
+#ifndef K_PLUGIN_SLOTS
+#define K_PLUGIN_SLOTS 16
+#endif
+#define K_ENGINE_MAX (K_ENGINE_COUNT + K_PLUGIN_SLOTS)  /* (K_ENGINE_COUNT: the built-in ones, first, in a fixed order) */
+_Static_assert(K_PLUGIN_SLOTS >= 1 && K_ENGINE_MAX <= 32, "KApp.eng_mem_set keeps one bit an engine (uint32_t)");
 
 /* The registry: how the rest of the code reaches an engine. Every lookup is checked, so a corrupt or foreign value (a song saved with an
  * engine that has been replaced) can never index out of the table or read another engine's parameters as its own. */
 int k_engine_count(void);                     /* the engines a track can have: the built-in ones, then the plugins registered (kreisel_plugin.h) */
-const KEngine *k_engine_at(int index);        /* the engine at an index; an index out of range gives the first engine (never 0) */
+const KEngine *k_engine_at(int index);
+/* K13: the face of the engine at an index, or 0: a built-in engine's (K_ENGINE's tile), never a plugin's (see KEngine.tile) */
+void (*k_engine_tile(int index))(const struct KDraw *g, const int16_t *values, int n, int level);        /* the engine at an index; an index out of range gives the first engine (never 0) */
 uint32_t k_engine_uid(int index);             /* its id; 0 for an index out of range */
 int k_engine_find(uint32_t uid);              /* the index of the engine with that id, or -1: not here */
 int k_param_clamp(const KParamDesc *d, int v);

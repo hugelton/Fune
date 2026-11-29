@@ -26,12 +26,15 @@ Keys
   K L              value up / down
   1 .. 0           pages: 1 HOME (mixer), 2 SEQ, 3 GLO, 4 SYNTH, 5 EDIT, 6 ENV, 7 LFO, 8 FX, 9 ARP, 0 every page
                    (the same key again: the next page of its group)
-  OK / Del         yes / no
+  OK / Del         yes / no (on SYNTH's engine bar: the next engine, the one before)
   Space            play / stop
   ESC, HOME        back
-  , .              ALGORITHM: the pattern on SEQ, the engine, the effect, the settings' tabs
-  r REC   s SAVE   g settings   u undo   t tools   o p presets   [ ] octave
-  SAVE stops playback first ("Stop to save"); the song saved last opens at the next start.
+  b n  (, .)       ALGORITHM: the pattern on SEQ, the engine, the effect, the settings' tabs
+  q w              the track before / after
+  r REC   s SAVE   g settings   u undo   t tools   o p presets   h j  ([ ]) octave
+  K L held         faster the longer
+  NAME (SAVE)      type the name; Del the letter before, OK writes
+  SAVE while playing is written at the stop (SAVE again: cancelled); the song saved last opens at the next start.
 
 Screen: Fune draws to the LCD itself (/dev/fb0); Esc or Home held a second quits.
 Sound: the Zero's speaker, through PipeWire when it runs, else straight to its ES8389 card.

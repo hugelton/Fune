@@ -3,6 +3,7 @@
 /* The sample store (k_sample.h): a fixed table of slots, a slot free while its path is NULL. */
 #include "k_sample.h"
 #include "k_wav.h"
+#include "k_slice.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -57,6 +58,12 @@ int k_sample_load(const char *path)
     s->loop_end = w.loop_end;
     s->bytes = (size_t)w.nframes * (size_t)w.channels * sizeof(int16_t);
     s->refs = 1;
+    {   /* the onsets (the Slicer's Auto): once, here */
+        uint32_t *on = malloc(K_ONSET_MAX * sizeof *on);
+        uint16_t *st = malloc(K_ONSET_MAX * sizeof *st);
+        const int c = on && st ? k_onsets(w.frames, w.nframes, w.channels, w.rate, on, st, K_ONSET_MAX) : 0;
+        if (c > 0) { s->onset = on; s->onset_str = st; s->nonset = c; } else { free(on); free(st); }
+    }
     used += s->bytes;
     return id;
 }
@@ -78,6 +85,8 @@ void k_sample_free(int id)
     used -= s->bytes;
     free((void *)s->frames);
     free((void *)s->path);
+    free((void *)s->onset);
+    free((void *)s->onset_str);
     memset(s, 0, sizeof *s);
 }
 

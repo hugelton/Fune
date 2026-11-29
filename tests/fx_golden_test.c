@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: MPL-2.0
  * The built-in effects sound as they did before their third values (2026-11-12): each is rendered with only its first values
  * set (as a song from before them has it, the new value left at its default) and its output hashed against the hashes taken
- * from the code before the change. `kreisel_fx_golden_test print` prints the hashes of the code as it is. */
+ * from the code before the change. `kreisel_fx_golden_test print` prints the hashes of the code as it is.
+ * Retaken 2026-11-25 (the DSP brush-up): DLY (a fresh delay takes its time at once), REV (the
+ * room rebuilt), FILTER (a TPT SVF, open to the top), DIST and FUZZ (ADAA; DIST's drive even in dB), CRUSH (DWN even in octaves), WOBBLE (DPTH on a square curve).
+ * The test's other half still holds: each third value at its middle sounds as without it. */
 #include "kreisel_audio.h"
 #include "kreisel_fx.h"
 #include <assert.h>

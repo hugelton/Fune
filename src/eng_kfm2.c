@@ -18,6 +18,7 @@ static void kfm2_note_on(track_t *t, voice_t *v)
     v->s[7] = t->glide_last ? t->glide_last : INT32_MIN;   /* glide: from the last note's pitch (1/16 st << 8), or none yet */
 }
 
+#define KFM2_LIM 0x7FFFFFFF   /* Nyquist, a phase increment */
 static void kfm2_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m)
 {
     static const uint16_t RATIO_Q8[8] = {128, 256, 512, 768, 1024, 1536, 2048, 4096};
@@ -30,7 +31,7 @@ static void kfm2_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
     const int32_t drive = clamp(p[P_E9], 0, 127);
     const int32_t velc = v->vel ? (int32_t)((((127 - vs) * 127 + vs * (int32_t)v->vel) << 12) /
                                             (127 * (int32_t)v->vel)) : 4096;
-    int32_t base = m->pitch16;
+    int32_t base = m->pitch16, fn = m->fine;
     uint32_t inc1, inc2, ph1 = v->ph[0], ph2 = v->ph[1], i;
     int32_t last = v->s[0], prev = v->s[2], index, ix, dix;
     uint64_t mi;
@@ -41,11 +42,12 @@ static void kfm2_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
         v->s[7] = cur;
         t->glide_last = cur;
         base = cur >> 8;
+        if (cur != target) fn += ((cur & 255) * 15) >> 8;   /* (the glide's part of a 1/16 semitone, as fine: in 1/16 steps a slow glide stepped) */
     }
-    inc1 = semi || base != m->pitch16 ? cents_inc(clamp(base + semi * 16, 0, 2047), 0, 0) : m->inc;
+    inc1 = semi || base != m->pitch16 || fn != m->fine ? cents_inc(clamp(base + semi * 16, 0, 2047), 0, 0) : m->inc;
 
-    if ((semi || base != m->pitch16) && m->fine)
-        inc1 = (uint32_t)(k_smul((int32_t)inc1, 4096 + m->fine) / 4096);
+    if ((semi || base != m->pitch16 || fn != m->fine) && fn)
+        inc1 = (uint32_t)(k_smul((int32_t)inc1, 4096 + fn) / 4096);
     /* Signed cents detune, then an operator ratio. Saturate at Nyquist
      * instead of allowing an overflowing phase increment to wrap pitch. */
     mi = k_umul(k_umulsh(inc1, (uint32_t)(32768 + tune * 19), 15), RATIO_Q8[ratio]) >> 8;   /* (>> 23 in two steps: each product 32 x 32) */
@@ -58,18 +60,30 @@ static void kfm2_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
     index = clamp(index, 0, 127);
     /* the index moves across the block from the last block's, not in a step at its start (a step clicked: an ENV or an LFO on the
      * index stepped it every 32 samples) */
-    ix = v->s[1] < 0 ? index << 8 : v->s[1];
-    dix = n ? ((index << 8) - ix) / (int32_t)n : 0;
-    v->s[1] = index << 8;
+    index <<= 8;
+    {   /* high notes: the index only as deep as keeps the sidebands under Nyquist (Carson: the carrier + (beta + 1) x the
+         * modulator), beta = ix x 2.876e-4 (ix Q8: 127 is 9.35 rad). Under it nothing changes (every note at INDEX 127, ratio 2,
+         * under about 600 Hz) */
+        const uint32_t q = inc2 >> 12;
+        if (q) {
+            const int32_t num = (int32_t)(KFM2_LIM - inc1 - 3u * inc2) >> 12;   /* (beta_max x inc2) >> 12 */
+            const int32_t cap = num <= 0 || inc2 >= KFM2_LIM / 4 ? 0 : (int32_t)((uint32_t)num * 3477u / q);
+            if (index > cap) index = cap;
+        }
+    }
+    ix = v->s[1] < 0 ? index : v->s[1];
+    dix = n ? (index - ix) / (int32_t)n : 0;
+    v->s[1] = index;
     for (i = 0; i < n; ++i, ix += dix) {
         /* FEED is phase feedback within OP2; INDEX produces up to ~9.4
          * radians of phase deviation at maximum, with 64-bit intermediates. */
-        int32_t op2 = sine_i(ph2 + (uint32_t)k_smul((last + prev) >> 1, feedback * 256));
-        int32_t op1 = sine_i(ph1 + (uint32_t)k_smul(op2, ix * 6));   /* (ix Q8: x 1536 / 256) */
-        int32_t s = mulq15(op1, 32767 - mix * 128) + mulq15(op2, mix * 128);
-        if (drive) s = softclip((int32_t)(k_smul(s, 128 + drive * 3) / 128));
-        s = (int32_t)(((int64_t)s * level) >> 14);   /* (x 2: one sine sat ~6 dB under the other engines' two oscillators) */
-        if (velc != 4096) s = k_mulsh(s, velc, 12);
+        /* (the phase offsets: only their low 32 bits are used, a phase wraps: a 32-bit product's bits, as the 64-bit one's were) */
+        int32_t op2 = sine_i(ph2 + (uint32_t)mul_wrap((last + prev) >> 1, feedback * 256));
+        int32_t op1 = sine_i(ph1 + (uint32_t)mul_wrap(op2, ix * 6));   /* (ix Q8: x 1536 / 256) */
+        int32_t s = mulq15(op1, 32767 - mix * 128) + mulq15(op2, mix * 128);   /* (|s| <= 32767: every product below in 32 bits) */
+        if (drive) s = drv_in(s, softclip(s * (128 + drv_amt(drive) * 3) / 128), drive);
+        s = (s * level) >> 14;   /* (x 2: one sine sat ~6 dB under the other engines' two oscillators) */
+        if (velc != 4096) s = vel_mul(s, velc);
         out[i] += voice_amp(s, m, i);
         prev = last;
         last = op2;

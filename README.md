@@ -6,7 +6,7 @@ A small music studio for multiple platforms
 
 ![Fune on the M-VAVE FM-1 and the M5Stack Cardputer Zero](docs/images/screens.png)
 
-**Status: 0.0.2 Alpha, in development.** Song and preset files may still change between builds.
+**Status: 0.0.3 Alpha, in development.** Song and preset files may still change between builds.
 
 **Install on an FM-1**: the [web installer](https://hugelton.com/fune/install/) (Chrome or Edge on a computer, over USB).
 **macOS and the Cardputer Zero**: the [latest release](https://github.com/hugelton/Fune/releases/latest).
@@ -23,10 +23,12 @@ A small music studio for multiple platforms
 
 ## Features
 
-- **Sequencer**: 16 steps, four patterns a track; a piano roll, a step grid, drum lanes and a tracker view; songs of up to 256 scenes
-- **Synths**: Retro, Phase, Trio, Lofi, Organ and Digital, each with its own panel
+- **Sequencer**: 16 steps, four patterns a track; a piano roll, a step grid, drum lanes and a tracker view; per-step value locks,
+  timing and conditions; a song of sixteen scenes and a chain
+- **Synths**: Retro, Phase, Trio, Lofi, Organ, Digital and Formant, each with its own panel
 - **Drums**: eight lanes of synthesised pieces a kit
-- **Sampler** (macOS, Linux, the Cardputer Zero): a WAV file across the keys, recording from the microphone, a file browser
+- **Sampler** (macOS, Linux, the Cardputer Zero): a WAV file across the keys or in slices, Granular, SoundFont (`.sf2`),
+  recording from the microphone, a file browser
 - **Effects**: two inserts a track from fifteen, two send buses, a mixer
 - **Presets and songs**: factory and user presets, songs saved on the device
 - **Tools**: fill, Euclid, random, shift, humanize, reverse, Dynamite, undo
@@ -56,7 +58,8 @@ Needs CMake, a C11 compiler, SDL2 and Python 3 with Pillow and fontTools. The FM
 
 [MPL-2.0](LICENSE); the plugin SDK and the example plugins MIT; the documentation CC BY 4.0; the third-party parts keep their
 own ([LICENSING.md](LICENSING.md)). The macOS, Linux and Cardputer Zero programs include Ableton Link (GPL-2.0-or-later), so
-each of them as a whole is under the GPL; Fune's own files stay MPL-2.0. Thanks: [CREDITS.md](CREDITS.md). The name and the logo: [TRADEMARK.md](TRADEMARK.md).
+each of them as a whole is under the GPL; Fune's own files stay MPL-2.0. Thanks: [CREDITS.md](CREDITS.md); the ORGAN panel's design (the drawbars, Rotary, Vib/Cho)
+is Doctor Ivanov's, drawn for Fune. The name and the logo: [TRADEMARK.md](TRADEMARK.md).
 
 M-VAVE, FM-1 and SMK-37 are trademarks of their respective owners. Fune is not affiliated with or endorsed by them.
 

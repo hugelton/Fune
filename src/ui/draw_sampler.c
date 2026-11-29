@@ -12,6 +12,8 @@
 #include "sample/k_rec.h"
 #include "sample/k_smp.h"
 #include "sample/k_browse.h"
+#include "sample/k_slice.h"
+#define NVOICE_SHOWN 8
 
 #define SM_BG 0x0B0B0B
 #define SM_WELL 0x171716
@@ -25,6 +27,8 @@ KRect sampler_rec_btn, sampler_file_btn;
 KRect sampler_rows[SAMPLER_ROWS];
 int sampler_row_at[SAMPLER_ROWS], sampler_rows_n;
 int sampler_live;   /* (the UI keeps drawing while the input is open: its level moves) */
+static int gr;      /* the track plays the Granular (the same page, its own values and marks), not the Sampler */
+static int sf;      /* the track plays the SoundFont (its file's presets and keys instead of a waveform) */
 
 /* the min and max of each column, kept while the sample and the width stay */
 static struct { const int16_t *f; uint32_t n; int w, ch; int16_t lo[1280], hi[1280]; } pk;
@@ -76,6 +80,26 @@ static void meter(int x, int y, int w, int h, int lvl)   /* the input's level: 6
     }
 }
 
+/* where the track's file plays (k_smp_span), from its values wherever they sit (SOUND's, EDIT's) */
+static int pval(KApp *a, int k)   /* the Sampler's value k, wherever it sits */
+{
+    const KEngine *en = k_engine_at(a->sound[a->track]);
+    return k < en->page2 ? k_param_get(a, K_PAGE_SOUND, k) : k_param_get(a, K_PAGE_EDIT, k - en->page2);
+}
+static int span(KApp *a, const KSample *s, int64_t *st, int64_t *e, int64_t *l)
+{
+    if (gr) return k_smp_span(s->nframes, pval(a, KGRN_STRT), pval(a, KGRN_END), 0, 0, 0, st, e, l);
+    return k_smp_span(s->nframes, pval(a, KSMP_STRT), pval(a, KSMP_END), pval(a, KSMP_LPST), pval(a, KSMP_SFIN), pval(a, KSMP_EFIN), st, e, l);
+}
+/* the slices of the span (MODE SLICE / AUTO, as the engine cuts them): how many, b[0 .. count]; 0 in KEYS */
+static int slices(KApp *a, const KSample *s, int64_t *b)
+{
+    int64_t st, e, l;
+    const int mode = gr ? KSMP_KEYS : pval(a, KSMP_MODE);
+    if (mode == KSMP_KEYS || !span(a, s, &st, &e, &l)) return 0;
+    return k_slice_bounds(st, e, pval(a, KSMP_SLCS), mode == KSMP_AUTO ? s->onset : 0, s->onset_str, s->nonset, b);
+}
+
 /* the value as a tile shows it: a position as time in the file, an enum's name as a word */
 static void tile_value(KApp *a, const KEngine *en, int i, const KSample *s, char *b, size_t n)
 {
@@ -84,12 +108,33 @@ static void tile_value(KApp *a, const KEngine *en, int i, const KSample *s, char
     const int ii = i < en->page2 ? i : i - en->page2, v = k_param_get(a, pg, ii);
     const char *unit = "";
     char val[16];
-    if (s && i < 4 && i != 2) {   /* STRT END LPST: where, in the file */
-        const int64_t len = s->nframes, st = len * k_param_get(a, K_PAGE_SOUND, 0) / 128, e = len * (k_param_get(a, K_PAGE_SOUND, 1) + 1) / 128;
-        const int64_t at = i == 0 ? st : i == 1 ? e : st + (e - st) * v / 128;
-        secs(b, n, (uint32_t)at, s->rate);
+    if (s && gr && (i == KGRN_STRT || i == KGRN_END || i == KGRN_POS)) {   /* the Granular's: where, in the file */
+        int64_t st, e, l;
+        if (span(a, s, &st, &e, &l)) { secs(b, n, (uint32_t)(i == KGRN_STRT ? st : i == KGRN_END ? e : st + (e - st) * v / 127), s->rate); return; }
+    }
+    if (sf && i == KSF2_PRST) {   /* the preset: bank and program, as the file numbers them */
+        const KSf2 *f = k_smp_sf2(a->track);
+        if (f && v >= 0 && (uint32_t)v < f->npresets) { snprintf(b, n, "%u:%u", (unsigned)f->presets[v].bank, (unsigned)f->presets[v].prog); return; }
+    }
+    if (gr || sf) goto plain;
+    if (s && (i == KSMP_STRT || i == KSMP_END || i == KSMP_LPST)) {   /* where, in the file */
+        int64_t st, e, l;
+        if (span(a, s, &st, &e, &l)) { secs(b, n, (uint32_t)(i == KSMP_STRT ? st : i == KSMP_END ? e : l), s->rate); return; }
+    }
+    if (s && (i == KSMP_SFIN || i == KSMP_EFIN)) {   /* the fine pair: how far it moves its mark, in ms */
+        const int64_t us = (int64_t)s->nframes * v * 1000000 / 16384 / (s->rate ? s->rate : 1);
+        const int64_t q = us < 0 ? -us : us;
+        if (q < 10000) snprintf(b, n, "%c%d.%dms", us < 0 ? '-' : '+', (int)(q / 1000), (int)(q % 1000 / 100));
+        else snprintf(b, n, "%c%dms", us < 0 ? '-' : '+', (int)(q / 1000));
+        if (!v) snprintf(b, n, "0");
         return;
     }
+    if (s && i == KSMP_SLCS && pval(a, KSMP_MODE) == KSMP_AUTO) {   /* the hits found, of those asked for */
+        int64_t bd[K_SLICE_MAX + 1];
+        const int c = slices(a, s, bd);
+        if (c && c < v) { snprintf(b, n, "%d/%d", c, v); return; }
+    }
+plain:
     if (d->fmt == KF_ONOFF) { snprintf(b, n, "%s", k_switch_name(d, v)); return; }
     ui_item_value(a, pg, ii, val, sizeof val, &unit);
     snprintf(b, n, "%s%s", val, d->fmt == KF_ENUM ? "" : unit);
@@ -101,10 +146,13 @@ static void tile(KApp *a, const KEngine *en, int i, int x, int y, int w, int h, 
 {
     const KParamDesc *d = &en->edit[i];
     const int hot = hot_param(a, i) || touched_recent(a, i), v = i < en->page2 ? k_param_get(a, K_PAGE_SOUND, i) : k_param_get(a, K_PAGE_EDIT, i - en->page2);
-    static const char *const NAME[14] = {"Start", "End", "Loop", "Loop st", "Root", "Tune", "Dir", "Key",
-                                         "Cutoff", "Res", "Type", "Env", "Level", "Vel"};   /* (words, not the cards' four capitals) */
+    static const char *const NAME[KSMP_NPARAMS] = {"Start", "End", "Loop", "Loop st", "Start fine", "End fine", "Mode", "Slices",
+                                                   "Root", "Tune", "Dir", "Key", "Cutoff", "Res", "Type", "Env", "Level", "Vel"};   /* (words, not the cards' four capitals) */
+    static const char *const GNAME[KGRN_NPARAMS] = {"Position", "Size", "Density", "Spray", "Speed", "Jitter", "Root", "Tune",
+                                                   "Start", "End", "Key", "Reverse", "Cutoff", "Res", "Type", "Env", "Level", "Vel"};
     char val[24];
-    const char *name = i < 14 ? NAME[i] : ui_item_name(a, K_PAGE_SOUND, i);
+    static const char *const SNAME[KSF2_NPARAMS] = {"Preset", "Tune", "Cutoff", "Res", "Type", "Env", "Level", "Vel"};
+    const char *name = sf ? (i < KSF2_NPARAMS ? SNAME[i] : "") : gr ? (i < KGRN_NPARAMS ? GNAME[i] : "") : i < KSMP_NPARAMS ? NAME[i] : ui_item_name(a, K_PAGE_SOUND, i);
     tile_value(a, en, i, s, val, sizeof val);
     if (big) {
         const uint32_t ink = SM_INK;
@@ -154,9 +202,11 @@ static void browse_body(KApp *a, int x, int y, int w, int h, const KSample *s, i
         const uint32_t ms = k_browse_ms(f), ink = on ? SM_INK : SM_PAPER;
         size_t l;
         int vw = 0;
+        const int kd = k_browse_kind(f);
         snprintf(nm, sizeof nm, "%s", k_browse_name(f));
         l = strlen(nm);
-        if (l > 4) nm[l - 4] = 0;   /* (no ".wav": every one is) */
+        if (kd == K_BROWSE_FILE && l > 4) nm[l - 4] = 0;   /* (no ".wav": every one is) */
+        else if (kd == K_BROWSE_DIR && l + 1 < sizeof nm) { nm[l] = '/'; nm[l + 1] = 0; }   /* a folder: "drums/" */
         if (on) g_fill(&cv, x, ry, lw, rh, SM_PAPER);
         else if (i) g_fill(&cv, x + 6, ry, lw - 12, 1, 0x232322);
         if (ms) {
@@ -165,7 +215,7 @@ static void browse_body(KApp *a, int x, int y, int w, int h, const KSample *s, i
             g_text(&cv, x + lw - 6 - vw, ty, GF_S, b, on ? SM_INK : SM_DIM);
         }
         if (on) g_fill(&cv, x, ry, 3, rh, SM_COL[0]);
-        text_fit(x + 8, ty, GF_S, nm, lw - 16 - vw - 6, ink);
+        text_fit(x + 8, ty, GF_S, nm, lw - 16 - vw - 6, kd != K_BROWSE_FILE && !on ? SM_COL[2] : ink);
         sampler_rows[sampler_rows_n] = (KRect){(int16_t)x, (int16_t)ry, (int16_t)lw, (int16_t)rh};
         sampler_row_at[sampler_rows_n++] = f;
     }
@@ -193,14 +243,16 @@ int sampler_view(KApp *a)
     const int x0 = whole.x, y0 = whole.y, W = whole.w, H = whole.h, big_scr = H >= 200;
     const int all = (a->lay & K_LAY_SYNTH_ALL) != 0;   /* (a screen that joins EDIT to SOUND: its row too) */
     const int m = big_scr ? 8 : 4, hb = big_scr ? 24 : 17, gap = big_scr ? 6 : 3;
-    const int rows = all ? 4 : 2, row = a->win / 4;
+    const int rows = all ? (k_engine_at(a->sound[t])->nparams + 3) / 4 : 2, row = a->win / 4;
     const int tb = big_scr ? 40 : 34, ts = big_scr ? 24 : 17;   /* a big tile's height, a small one's */
     const int th_all = tb + (rows - 1) * (ts + gap);
     const int wy = y0 + m + hb + gap, wh = H - (wy - y0) - gap - th_all - m;
     const int rec = k_rec_state(), live = k_rec_live(), browsing = k_browse_is_open() && k_browse_track() == a->track;
     char b[64];
     int k, c;
-    if (a->page != K_PAGE_SOUND || k_track_missing(a, t) || k_engine_uid(a->sound[t]) != K_SAMPLER_UID || W < 200 || H < 120) return 0;
+    if (a->page != K_PAGE_SOUND || k_track_missing(a, t) || !K_UID_SAMPLED(k_engine_uid(a->sound[t])) || W < 200 || H < 120) return 0;
+    gr = k_engine_uid(a->sound[t]) == K_GRANULAR_UID;
+    sf = k_engine_uid(a->sound[t]) == K_SF2_UID;
     en = k_engine_at(a->sound[t]);
     s = k_smp_sample(t);
     sampler_live = live;
@@ -209,24 +261,44 @@ int sampler_view(KApp *a)
     sampler_rows_n = 0;
     g_fill(&cv, x0, y0, W, H, SM_BG);
     {   /* the bar: the tag, the file, its length; with a pointer or a finger, Rec at the right (the keys have REC) */
-        const int tw = g_text_w(GF_S, "Sampler") + 14, by = y0 + m, ty = by + (hb - g_text_h(GF_S)) / 2;
+        const char *tag = sf ? "SoundFont" : gr ? "Granular" : "Sampler";
+        const int kb = (prof->input & K_IN_KEYBOARD) && !(prof->input & (K_IN_PAD | K_IN_TOUCH | K_IN_MOUSE)) ? 2 * (keycap_w("B") - 6) + 6 : 0;   /* a keyboard
+                                                 * alone: b n, the engine's keys, as caps in the tag (2026-11-20) */
+        const int tw = g_text_w(GF_S, tag) + 14 + kb, by = y0 + m, ty = by + (hb - g_text_h(GF_S)) / 2;
         const int btn = (prof->input & (K_IN_MOUSE | K_IN_TOUCH)) != 0;
         const char *bl = rec != K_REC_IDLE ? "Stop" : "Rec";
         const int rw = btn ? g_text_w(GF_S, bl) + 18 : 0, re = x0 + W - m - (btn ? rw + 8 : 0);   /* (the right edge of the words) */
         int nx;
         g_fill(&cv, x0 + m, by, tw, hb, SM_COL[0]);
-        g_text_box(&cv, x0 + m, by, tw, hb, GF_S, "Sampler", SM_INK, 0);
-        if (browsing) {   /* the files: a teal block, how many, the one in hand's place among them */
-            const int fw = g_text_w(GF_S, "Files") + 14, cnt = k_browse_count();
-            g_fill(&cv, x0 + m + tw + 3, by, fw, hb, SM_COL[2]);
-            g_text_box(&cv, x0 + m + tw + 3, by, fw, hb, GF_S, "Files", SM_INK, 0);
+        g_text_box(&cv, x0 + m, by, tw - kb, hb, GF_S, tag, SM_INK, 0);
+        if (kb) { const int kx = x0 + m + tw - kb, ky = by + (hb - 16) / 2; keycap_n(kx, ky, "B", 0); keycap_n(kx + keycap_w("B") - 6 + 2, ky, "N", 0); }
+        if (browsing) {   /* the files: a teal block (red, asking: delete?), the folder, the one in hand's place among them */
+            const int armed = k_browse_armed();
+            const char *tag = armed ? "Delete?" : "Files";
+            const int fw = g_text_w(GF_S, tag) + 14, cnt = k_browse_count(), fx = x0 + m + tw + 3;
+            int cw;
+            g_fill(&cv, fx, by, fw, hb, armed ? SM_RED : SM_COL[2]);
+            g_text_box(&cv, fx, by, fw, hb, GF_S, tag, armed ? 0xFFFFFF : SM_INK, 0);
+            if (armed && (prof->input & K_IN_KEYBOARD)) keycap(fx + fw + 6, by + (hb - 16) / 2, "R", 0);
             if (cnt) snprintf(b, sizeof b, "%d / %d", k_browse_sel() + 1, cnt); else b[0] = 0;
-            g_text(&cv, x0 + W - m - g_text_w(GF_S, b), ty, GF_S, b, SM_PAPER);
+            cw = g_text_w(GF_S, b);
+            g_text(&cv, x0 + W - m - cw, ty, GF_S, b, SM_PAPER);
+            if (!armed && k_browse_folder()[0]) text_fit(fx + fw + 8, ty, GF_S, k_browse_folder(), x0 + W - m - cw - 8 - (fx + fw + 8), SM_PAPER);
             browse_body(a, x0 + m, wy, W - 2 * m, y0 + H - m - wy, s, big_scr);
             return 1;
         }
-        if (rec != K_REC_IDLE || !s) {   /* recording, or nothing yet: a block saying so */
-            const char *w = rec == K_REC_ON ? "Rec" : rec == K_REC_WAIT ? "Wait" : k_smp_path(t)[0] ? "Missing" : "Empty";
+        if (sf && k_smp_sf2(t)) {   /* the SoundFont: the file, how many presets */
+            const KSf2 *f = k_smp_sf2(t);
+            const char *nm = strrchr(k_smp_path(t), '/') ? strrchr(k_smp_path(t), '/') + 1 : k_smp_path(t);
+            int lw;
+            snprintf(b, sizeof b, "%u presets", (unsigned)f->npresets);
+            lw = g_text_w(GF_S, b);
+            nx = x0 + m + tw + 8;
+            g_text(&cv, re - lw, ty, GF_S, b, SM_PAPER);
+            text_fit(nx, ty, GF_S, nm, re - lw - 8 - nx, SM_PAPER);
+            sampler_file_btn = (KRect){(int16_t)nx, (int16_t)by, (int16_t)(re - lw - 8 - nx), (int16_t)hb};
+        } else if (sf || rec != K_REC_IDLE || !s) {   /* recording, or nothing yet: a block saying so */
+            const char *w = sf ? (k_smp_path(t)[0] ? "Missing" : "Empty") : rec == K_REC_ON ? "Rec" : rec == K_REC_WAIT ? "Wait" : k_smp_path(t)[0] ? "Missing" : "Empty";
             const uint32_t bc = rec == K_REC_ON ? SM_RED : rec == K_REC_WAIT ? (now / 400 & 1 ? SM_RED : 0x5A1712) : 0x2A2A28;
             const int ww = g_text_w(GF_S, w) + 14;
             g_fill(&cv, x0 + m + tw + 3, by, ww, hb, bc);
@@ -246,7 +318,7 @@ int sampler_view(KApp *a)
             text_fit(nx, ty, GF_S, s->name, re - lw - 8 - nx, SM_PAPER);
             sampler_file_btn = (KRect){(int16_t)nx, (int16_t)by, (int16_t)(re - lw - 8 - nx), (int16_t)hb};   /* (a click: the files) */
         }
-        if (btn) {
+        if (btn && !sf) {
             const int rx = x0 + W - m - rw;
             g_fill(&cv, rx, by, rw, hb, rec != K_REC_IDLE ? SM_PAPER : SM_RED);
             g_text_box(&cv, rx, by, rw, hb, GF_S, bl, rec != K_REC_IDLE ? SM_INK : 0xFFFFFF, 0);
@@ -256,8 +328,41 @@ int sampler_view(KApp *a)
     {   /* the waveform */
         const int mw = live ? (big_scr ? 8 : 5) : 0, wx = x0 + m, ww = W - 2 * m - (mw ? mw + 3 : 0), yc = wy + wh / 2, amp = wh / 2 - 3;
         g_fill(&cv, wx, wy, ww, wh, SM_WELL);
-        g_fill(&cv, wx, yc, ww, 1, 0x262624);
-        if (rec != K_REC_IDLE) {   /* what comes in, in red, the whole of it across */
+        if (!sf) g_fill(&cv, wx, yc, ww, 1, 0x262624);
+        if (sf) {   /* the SoundFont: the preset's name large, its zones over the keys, the keys sounding */
+            const KSf2 *f = k_smp_sf2(t);
+            const int pr = pval(a, KSF2_PRST), lo = 21, hi = 108, nk = hi - lo + 1;
+            const int kh = wh / 3 > 12 ? wh / 3 : 12, ky = wy + wh - kh - 3, kx = wx + 4, kw = ww - 8;
+            uint8_t on[NVOICE_SHOWN];
+            const int non = k_audio_track_notes(t, on, NVOICE_SHOWN);
+            if (f && pr >= 0 && (uint32_t)pr < f->npresets) {
+                const KSf2Preset *P = &f->presets[pr];
+                uint32_t zi;
+                int lane = 0;
+                snprintf(b, sizeof b, "%s", P->name);
+                text_fit(wx + 8, wy + 6, GF_M, b, ww - 16, SM_PAPER);
+                for (zi = P->zone0; zi < P->zone0 + P->nzone && lane < 64; zi++, lane++) {   /* each zone a bar over its keys, in turn down */
+                    const KSf2Zone *z = &f->zones[zi];
+                    const int l0 = z->lokey < lo ? lo : z->lokey, h0 = z->hikey > hi ? hi : z->hikey;
+                    const int lanes = (ky - 3 - (wy + 8 + g_text_h(GF_M) + 4)) / 4 > 1 ? (ky - 3 - (wy + 8 + g_text_h(GF_M) + 4)) / 4 : 1;
+                    const int zy = ky - 4 - (lane % lanes) * 4;
+                    if (h0 < l0) continue;
+                    g_fill(&cv, kx + (l0 - lo) * kw / nk, zy, (h0 - l0 + 1) * kw / nk - 1 > 1 ? (h0 - l0 + 1) * kw / nk - 1 : 1, 3, SM_COL[zi % 4 == 3 ? 2 : zi % 3]);
+                    g_fill(&cv, kx + (z->root - lo) * kw / nk, zy, 1, 3, SM_INK);   /* (its root) */
+                }
+            } else {
+                const char *w = !f ? (k_smp_path(t)[0] ? "Missing" : "No file") : "No preset";
+                g_text_box(&cv, wx, wy + wh / 3 - 8, ww, 16, GF_S, w, SM_DIM, 0);
+            }
+            for (k = 0; k < nk; k++) {   /* the keys: white and black, the sounding ones in vermilion */
+                const int key = lo + k, x = kx + k * kw / nk, w = (k + 1) * kw / nk - k * kw / nk, pc = key % 12;
+                const int black = pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
+                int lit = 0, q;
+                for (q = 0; q < non; q++) if (on[q] == key) lit = 1;
+                g_fill(&cv, x, ky, w > 1 ? w - (w > 2) : 1, kh, lit ? SM_COL[0] : black ? 0x2A2A28 : 0x8C8A84);
+                if (pc == 0) g_fill(&cv, x, ky + kh, 1, 2, SM_DIM);
+            }
+        } else if (rec != K_REC_IDLE) {   /* what comes in, in red, the whole of it across */
             const uint32_t n = k_rec_frames();
             if (n > 1) {
                 const int16_t *f = k_rec_data();
@@ -266,10 +371,34 @@ int sampler_view(KApp *a)
                 for (k = 0; k < w; k++) wave_col(wx + k, k, yc, amp, SM_RED);
                 pk.f = 0;   /* (it grows: looked at again next frame) */
             }
+        } else if (s && gr) {   /* the Granular: START .. END lit, POS a vermilion bar, SPRY a field about it (the wave brightest there), each grain a tick */
+            const int64_t n = s->nframes;
+            int64_t st = 0, e = n, l;
+            uint32_t at[48];
+            int nh;
+            span(a, s, &st, &e, &l);
+            {
+                const int64_t sp = e - st, pos = st + sp * pval(a, KGRN_POS) / 127, half = sp * pval(a, KGRN_SPRY) / 254;
+                const int xs = wx + (int)(st * ww / n), xe = wx + (int)(e * ww / n), xp = wx + (int)(pos * ww / n);
+                const int f0 = wx + (int)((pos - half < st ? st : pos - half) * ww / n), f1 = wx + (int)((pos + half > e ? e : pos + half) * ww / n);
+                peaks(s->frames, s->nframes, s->channels, ww);
+                if (f1 > f0) g_fill(&cv, f0, wy, f1 - f0, wh, k_mix(SM_WELL, SM_COL[3], 14));   /* the spray: a field, the wave lit in it */
+                for (k = 0; k < pk.w; k++) {
+                    const int px = wx + k;
+                    wave_col(px, k, yc, amp, px >= f0 && px <= f1 && px >= xs && px < xe ? SM_PAPER : px >= xs && px < xe ? k_mix(SM_PAPER, SM_DIM, 60) : SM_DIM);
+                }
+                g_fill(&cv, xs, wy, 1, wh, SM_DIM); g_fill(&cv, xe - 1, wy, 1, wh, SM_DIM);
+                g_fill(&cv, xp, wy, 2, wh, SM_COL[0]); g_fill(&cv, xp, wy, 7, 7, SM_COL[0]);
+            }
+            nh = k_audio_granular_heads(t, at, 48);
+            for (k = 0; k < nh; k++) g_fill(&cv, wx + (int)((int64_t)at[k] * ww / n), wy + wh / 4, 1, wh / 2, SM_COL[1]);   /* (SIZE's colour) */
+            if (nh) sampler_live = 1;
         } else if (s) {
             const int64_t n = s->nframes;
-            const int64_t st = n * k_param_get(a, K_PAGE_SOUND, 0) / 128, e = n * (k_param_get(a, K_PAGE_SOUND, 1) + 1) / 128;
-            const int loop = k_param_get(a, K_PAGE_SOUND, 2), ls = (int)(st + (e - st) * k_param_get(a, K_PAGE_SOUND, 3) / 128);
+            int64_t st = 0, e = n, ls64 = 0;
+            int64_t bd[K_SLICE_MAX + 1];
+            const int nsl = slices(a, s, bd);
+            const int loop = nsl ? 0 : pval(a, KSMP_LOOP), sp = span(a, s, &st, &e, &ls64), ls = (int)ls64;
             const int xs = wx + (int)(st * ww / n), xe = wx + (int)(e * ww / n), xl = wx + (int)(ls * ww / n);
             uint32_t at[8];
             int nh;
@@ -283,6 +412,17 @@ int sampler_view(KApp *a)
             g_fill(&cv, xs, wy, 2, wh, SM_COL[0]); g_fill(&cv, xs, wy, 7, 7, SM_COL[0]);
             g_fill(&cv, xe - 2, wy, 2, wh, SM_COL[1]); g_fill(&cv, xe - 7, wy + wh - 7, 7, 7, SM_COL[1]);
             if (loop) { g_fill(&cv, xl, wy + 7, 1, wh - 7, SM_COL[2]); g_fill(&cv, xl, wy + wh - 7, 7, 7, SM_COL[2]); }
+            if (nsl) {   /* the slices: a teal line at each start inside, its number at the top where there is room */
+                const int sw = ww * (int)(e - st) / (int)(n ? n : 1) / nsl;
+                for (k = 0; k < nsl; k++) {
+                    const int bx = wx + (int)(bd[k] * ww / n), bx1 = wx + (int)(bd[k + 1] * ww / n);
+                    if (k) g_fill(&cv, bx, wy + 8, 1, wh - 8, SM_COL[2]);
+                    if (sw >= (big_scr ? 16 : 13) && bx1 - bx >= (big_scr ? 14 : 11)) {
+                        snprintf(b, sizeof b, "%d", k + 1);
+                        g_text(&cv, bx + 3, wy + wh - g_text_h(GF_S) - 2, GF_S, b, SM_COL[2]);
+                    }
+                }
+            }
             nh = k_audio_sampler_heads(t, at, 8);
             for (k = 0; k < nh; k++) g_fill(&cv, wx + (int)((int64_t)at[k] * ww / n), wy, 1, wh, 0xFFFFFF);
             if (nh) sampler_live = 1;

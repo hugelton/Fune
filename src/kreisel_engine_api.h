@@ -26,7 +26,22 @@
  *                        a kind the host does not know is skipped). 1: the needs (fs, ram, cost, needs); 2: lane_notes; 3: ext;
  *                        4: an outside drum's values for each lane (no layout changed: a synth that is a drum finds, in its part's
  *                        p, the lane's values of its first ten parameters while the host calls it for a voice of that lane, its
- *                        note_on, amp and render; lane 1's in block and post. A plugin of an older minor gets them the same way).
+ *                        note_on, amp and render; lane 1's in block and post. A plugin of an older minor gets them the same way); 5 (2026-11-22): a part's
+ *                        memory and a post stage, no layout changed: engine_t.mem (bytes, up to K_PART_MEM) is given, found with
+ *                        KHostApi.part_mem (appended), zeroed when the track turns to the engine; engine_t.post is called once a
+ *                        block on the sum of the part's voices while it returns 1 (also with no voice), and rings out faded after the
+ *                        track leaves the engine; KPluginExt.presets (appended): the plugin's factory presets. An engine of an older
+ *                        minor left mem and post 0: nothing changes for it; 6 (2026-11-22): KPluginExt.long_name (appended), the
+ *                        engine's full name where a screen has room ("E.Piano" beside the cards' "EPNO"); 0: the descriptor's name.
+ *                        7: a mono engine (no layout moved): the host caps a track's voices at engine_t.poly (0: all; 1: mono,
+ *                        every note on one voice), and voice_t.legato (in what was padding) says in note_on that the note came
+ *                        while that voice's last note was still held (a slide, a tie). An older host plays poly and says 0.
+ *                        8 (2026-11-23): a knob's style K_ST_SKIRT (no layout moved): the host draws a layout's knob as an
+ *                        instrument's (a cream skirt with its dial's ticks, a black cap, one pointer). An older host ignores the bit
+ *                        and draws its plain knob.
+ *                        9 (2026-11-23): KPluginExt.voices (appended): the voices a part plays now, as its values ask (a model that
+ *                        costs more than the plugin's cost plays fewer where the device has little time); the host caps the part's
+ *                        voices at it, at each note and once a block. 0, or an older host: engine_t.poly and the device's voices.
  *   KPlugin.version      the engine's own: 1 .. K_ENGINE_VERSION_MAX. A song keeps it beside the id (one byte). Raise it when
  *                        the engine's parameters change; keep the rules below and an old song still plays as it did.
  *
@@ -50,7 +65,7 @@
 #include "kreisel_plugin.h"
 
 #define K_ENGINE_API_MAJOR K_PLUGIN_ABI
-#define K_ENGINE_API_MINOR 4
+#define K_ENGINE_API_MINOR 9
 #define K_ENGINE_API_VERSION ((K_ENGINE_API_MAJOR << 8) | K_ENGINE_API_MINOR)
 #define K_ENGINE_VERSION_MAX 255   /* a song keeps an engine's version in a byte */
 

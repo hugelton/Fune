@@ -95,6 +95,13 @@ static inline int32_t pd_step_per_frame(int32_t delta, unsigned frames)
     return delta < 0 ? -(int32_t)q : (int32_t)q;
 }
 
+/* First-order antiderivative anti-aliasing (ADAA) for a clipper: its output for the step from u0 to u1 is its mean over that
+ * span, not its value at u1 (what jumps between samples is spread over them: the steep corners alias far less). The clipper is
+ * the identity (cubic 0) or x - x^3/3 on the unit scale (cubic 1, Q15) between lo and hi, vlo below, vhi above; |u| < 2^30.
+ * Both inside: the mean has a closed form (no divide); both past the same edge: that edge's value; else pd_adaa_mean (one
+ * divide) */
+int32_t pd_adaa_mean(int32_t u0, int32_t u1, int32_t lo, int32_t hi, int32_t vlo, int32_t vhi, int cubic);
+
 /* sine of a 32-bit phase, Q15, linearly interpolated */
 static inline int32_t pd_sine(uint32_t ph)
 {

@@ -15,7 +15,7 @@
 #include "kreisel_plugin.h"
 #include <string.h>
 
-enum { AT_TRACK, AT_SONG, AT_RAW, AT_BPM, AT_SWING, AT_CLK, AT_CHANCE, AT_LANE, AT_CUR, AT_RNOTE, AT_RLEN, AT_RVEL, AT_COLOR, AT_ENGINE };
+enum { AT_TRACK, AT_SONG, AT_RAW, AT_BPM, AT_SWING, AT_CLK, AT_CHANCE, AT_LANE, AT_CUR, AT_TIME, AT_RNOTE, AT_RLEN, AT_RVEL, AT_COLOR, AT_ENGINE };
 enum { SRC_OWN, SRC_DESC, SRC_ENGINE, SRC_EFFECT, SRC_FXTYPE };
 typedef struct {
     uint8_t at, page, idx;     /* where: params[t][page][idx], lane_p[t][lane][idx], or a field of its own */
@@ -56,13 +56,18 @@ static const Entry T[K_P_COUNT] = {
     [K_P_LFO + 4] = DESC(AT_TRACK, K_PAGE_LFO, 4, K_PF_PRESET), [K_P_LFO + 5] = DESC(AT_TRACK, K_PAGE_LFO, 5, K_PF_PRESET),
     [K_P_LFO + 6] = DESC(AT_TRACK, K_PAGE_LFO, 6, K_PF_PRESET), [K_P_LFO + 7] = DESC(AT_TRACK, K_PAGE_LFO, 7, K_PF_PRESET),
     [K_P_LFO + 8] = DESC(AT_TRACK, K_PAGE_LFO, 8, K_PF_PRESET),
+    [K_P_LFO + 9] = DESC(AT_TRACK, K_PAGE_LFO, 9, K_PF_PRESET), [K_P_LFO + 10] = DESC(AT_TRACK, K_PAGE_LFO, 10, K_PF_PRESET),
+    [K_P_LFO + 11] = DESC(AT_TRACK, K_PAGE_LFO, 11, K_PF_PRESET), [K_P_LFO + 12] = DESC(AT_TRACK, K_PAGE_LFO, 12, K_PF_PRESET),
+    [K_P_LFO + 13] = DESC(AT_TRACK, K_PAGE_LFO, 13, K_PF_PRESET), [K_P_LFO + 14] = DESC(AT_TRACK, K_PAGE_LFO, 14, K_PF_PRESET),
+    [K_P_LFO + 15] = DESC(AT_TRACK, K_PAGE_LFO, 15, K_PF_PRESET),
     [K_P_ARP + 0] = DESC(AT_TRACK, K_PAGE_ARP, 0, 0), [K_P_ARP + 1] = DESC(AT_TRACK, K_PAGE_ARP, 1, 0),
     [K_P_ARP + 2] = DESC(AT_TRACK, K_PAGE_ARP, 2, 0), [K_P_ARP + 3] = DESC(AT_TRACK, K_PAGE_ARP, 3, 0),
+    [K_P_ARP_HOLD] = DESC(AT_TRACK, K_PAGE_ARP, 4, 0),
     [K_P_SCL + 0] = DESC(AT_TRACK, K_PAGE_SCL, 0, 0), [K_P_SCL + 1] = DESC(AT_TRACK, K_PAGE_SCL, 1, 0),
     [K_P_SCL + 2] = DESC(AT_TRACK, K_PAGE_SCL, 2, 0), [K_P_SCL + 3] = DESC(AT_TRACK, K_PAGE_SCL, 3, 0),
     [K_P_BPM] = DESC(AT_BPM, K_PAGE_CLOCK, 0, 0), [K_P_SWING] = DESC(AT_SWING, K_PAGE_CLOCK, 1, 0),
     [K_P_CLOCK_SRC] = DESC(AT_CLK, K_PAGE_CLOCK, 2, 0), [K_P_CHANCE] = DESC(AT_CHANCE, K_PAGE_STEP, 3, 0),
-    [K_P_ROLL_STEP] = DESC(AT_CUR, K_PAGE_ROLL, 0, K_PF_NOSET | K_PF_NORESET),
+    [K_P_ROLL_TIME] = DESC(AT_TIME, K_PAGE_ROLL, 0, K_PF_NOSET | K_PF_NORESET),
     [K_P_ROLL_NOTE] = DESC(AT_RNOTE, K_PAGE_ROLL, 1, 0), [K_P_ROLL_LEN] = DESC(AT_RLEN, K_PAGE_ROLL, 2, 0),
     [K_P_ROLL_VEL] = DESC(AT_RVEL, K_PAGE_ROLL, 3, 0),
     [K_P_LEVEL] = OWN(AT_TRACK, K_PAGE_MIXER, 0, KF_FADER, 0, 0, 100, K_LEVEL_0DB, K_LEVEL_0DB),
@@ -128,7 +133,7 @@ KParamRef k_param_ref(const KApp *a, KPage page, int i)
         r.idx = (uint8_t)k;
         return ID(K_P_ENG + (k < K_ENGINE_PARAMS ? k : K_ENGINE_PARAMS - 1));
     }
-    if (page == K_PAGE_ROLL) return ID(i == 0 ? K_P_ROLL_STEP : i == 1 ? K_P_ROLL_NOTE : i == 2 ? K_P_ROLL_LEN : K_P_ROLL_VEL);
+    if (page == K_PAGE_ROLL) return ID(i == 0 ? K_P_ROLL_TIME : i == 1 ? K_P_ROLL_NOTE : i == 2 ? K_P_ROLL_LEN : K_P_ROLL_VEL);
     if (K_IS_HOME(page)) {   /* MACRO (the track in hand's four), then LEVEL, PAN, TRACK COLOR of each track */
         if (i < 4) { const int k = k_engine_macro(a->sound[t], i); r.idx = (uint8_t)k; return ID(K_P_ENG + k); }
         r.track = (uint8_t)K_HOME_TRACK(i);
@@ -139,8 +144,11 @@ KParamRef k_param_ref(const KApp *a, KPage page, int i)
     if (i < 0) i = 0;   /* (never before the page's first) */
     if (page == K_PAGE_ENV1 && i < 4) return ID(K_P_ENV1 + i);
     if (page == K_PAGE_ENV2 && i < 4) return ID(K_P_ENV2 + i);
+    if (page == K_PAGE_LFO && i >= 4 && (en->nomod & K_LFO_OWN) && !k_track_missing(a, t))   /* the engine's own targets: items 4 .. 10, kept at 9 .. 15 */
+        return ID(K_P_LFO + K_LFO_OWN_SLOT + (i - 4 < K_LFO_OWN_N ? i - 4 : K_LFO_OWN_N - 1));
     if (page == K_PAGE_LFO && i < 9) return ID(K_P_LFO + i);
     if (page == K_PAGE_ARP && i < 4) return ID(K_P_ARP + i);
+    if (page == K_PAGE_ARP && i == 4) return ID(K_P_ARP_HOLD);
     if (page == K_PAGE_SCL && i < 4) return ID(K_P_SCL + i);
     if (page == K_PAGE_BUS1 || page == K_PAGE_BUS2) r.track = 0;
     r.idx = (uint8_t)(i >= K_MAX_PARAMS ? K_MAX_PARAMS - 1 : i);   /* (never past the page's slots) */
@@ -192,6 +200,7 @@ KVal *k_param_at(KApp *a, KParamRef r)
     case AT_CHANCE: a->chance_ui = (KVal)k_chance(a, t, a->pattern[t] & 3, a->cur[t] & 15); return &a->chance_ui;
     case AT_LANE: return &a->lane_p[t][a->cur_lane[t]][e->idx];
     case AT_CUR: return &a->cur[t];
+    case AT_TIME: a->time_ui = (KVal)k_roll_time_value(a, t); return &a->time_ui;
     case AT_RNOTE: return &a->rnote[t];
     case AT_RLEN: return &a->rlen[t];
     case AT_RVEL: return &a->rvel[t];
@@ -275,6 +284,7 @@ void k_ref_turn(KApp *a, KParamRef r, int delta)
     KParamProps p;
     KVal *v;
     if (!k_param_props(a, r, &p) || (r.view & K_V_NOTURN) || p.hi <= p.lo) return;
+    if (r.id == K_P_ROLL_TIME) { k_roll_time(a, r.track % K_TRACKS, delta); return; }   /* (the note in hand moves: kreisel.c) */
     if (!(p.flags & K_PF_COARSE) && (p.d.fmt == KF_ENUM || p.d.fmt == KF_MNOTE || p.hi - p.lo <= 60)) delta = (delta > 0) - (delta < 0);   /* few values (a note: a semitone): one a detent */
     v = k_param_at(a, r);
     if (p.d.fmt == KF_ONOFF && p.hi - p.lo > 1) *v = delta > 0 ? p.hi : p.lo;   /* (an effect's switch, kept 0..100: on, off at a detent) */

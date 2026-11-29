@@ -42,7 +42,7 @@ def ask(s, cmd, timeout=1.5):
     end = time.time() + timeout
     line = b""
     while time.time() < end:
-        line += s.read(256)
+        line += s.read(max(1, s.in_waiting))   # (what has come, else wait for one byte: read(256) waited out its 0.1 s timeout)
         if line.endswith(b"\n"):
             break
     return line.decode("ascii", "replace").strip()

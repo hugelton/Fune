@@ -5,17 +5,19 @@
  *   kreisel_sampler_shots [outdir]    (default build/sampler_shots: zero_*.png, h700_*.png, mac_*.png)
  * A sound is made here (a sung "ah": harmonics under two formants, a vibrato, a swell and a fall), written into a folder of its
  * own and given to track 1; the shots: nothing loaded, the sound with its first row in hand, the second row with a loop and two
- * voices playing, recording. */
+ * voices playing, recording, the files (and delete asked), a loop cut at its hits (MODE AUTO), the Granular, the SoundFont, the Formant. */
 #define main ui_shots_main   /* (its PNG writer; its own main unused) */
 #include "ui_shots.c"
 #undef main
 #include "kreisel_audio.h"
 #include "kreisel_plugin.h"
+#include "k_formant.h"
 #include "sample/k_rec.h"
 #include "sample/k_smp.h"
 #include "sample/k_browse.h"
 #include "sample/k_wav.h"
 #include <math.h>
+#include "../tests/sf2_make.h"   /* (a small SoundFont: two zones split at middle C) */
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -58,7 +60,7 @@ static void shot(const char *dir, const char *prof, const char *name, KApp *a, i
     }
     k_set_shown(a, p->shown); k_set_layout(a, k_profile_layout(p));
     if (!ui_draw_init(p, K_THEME_DARK)) exit(1);
-    ui_draw(a, &c, 4600); ui_draw(a, &c, 4800); ui_draw(a, &c, 5000);
+    { int f; for (f = 0; f < 12; f++) ui_draw(a, &c, 4600 + 50 * (uint32_t)f); }   /* (eased shapes come to rest) */
     snprintf(path, sizeof path, "%s/%s_%s.png", dir, prof, name);
     if (!write_png(path, ui_draw_canvas())) exit(1);
     ui_draw_shutdown();
@@ -70,7 +72,7 @@ int main(int argc, char **argv)
     static const char *const PROFS[3] = {"zero", "h700", "mac"};
     const char *dir = argc > 1 ? argv[1] : "build/sampler_shots";
     char sdir[600], wav[700];
-    int pi, idx, k;
+    int pi, idx, gidx, sidx, fidx, k;
     crc_init();
     mkdir(dir, 0755);
     snprintf(sdir, sizeof sdir, "%s/samples", dir);
@@ -92,10 +94,18 @@ int main(int argc, char **argv)
             snprintf(wav, sizeof wav, "%s/%s", sdir, F[j].name);
             k_wav_write(wav, q, (uint32_t)F[j].len, 1, SR);
         }
+        snprintf(wav, sizeof wav, "%s/drums", sdir);   /* a folder (listed first) */
+        mkdir(wav, 0755);
+        snprintf(wav, sizeof wav, "%s/drums/kick-909.wav", sdir);
+        k_wav_write(wav, q, SR / 2, 1, SR);
         snprintf(wav, sizeof wav, "%s/ah-196.wav", sdir);
     }
     idx = k_plugin_register_host(&K_SAMPLER_PLUGIN);
-    if (idx < 0) return 1;
+    gidx = k_plugin_register_host(&K_GRANULAR_PLUGIN);
+    sidx = k_plugin_register_host(&K_SF2_PLUGIN);
+    fidx = k_engine_find(K_FORMANT_UID);
+    if (idx < 0 || gidx < 0 || sidx < 0 || fidx < 0) return 1;
+    {   size_t n; uint8_t *b = sf2_make(&n); FILE *f; snprintf(wav, sizeof wav, "%s/keys.sf2", sdir); f = fopen(wav, "wb"); if (f) { fwrite(b, 1, n, f); fclose(f); } free(b); snprintf(wav, sizeof wav, "%s/ah-196.wav", sdir); }
     for (pi = 0; pi < 3; pi++) {
         static KApp a;
         k_init(&a);
@@ -109,7 +119,7 @@ int main(int argc, char **argv)
         k_smp_assign(0, "ah-196.wav");
         a.params[0][K_PAGE_SOUND][4 + 0] = 6; a.params[0][K_PAGE_SOUND][4 + 1] = 110;
         shot(dir, PROFS[pi], "sampler", &a, 0);
-        a.params[0][K_PAGE_SOUND][4 + 2] = 1; a.params[0][K_PAGE_SOUND][4 + 3] = 40; a.params[0][K_PAGE_SOUND][4 + 4] = 55;
+        a.params[0][K_PAGE_SOUND][4 + KSMP_LOOP] = 1; a.params[0][K_PAGE_SOUND][4 + KSMP_LPST] = 40; a.params[0][K_PAGE_SOUND][4 + KSMP_ROOT] = 55; a.params[0][K_PAGE_SOUND][4 + KSMP_SFIN] = -24;
         a.win = 4;
         shot(dir, PROFS[pi], "sampler_loop", &a, 1);
         a.win = 0;
@@ -123,7 +133,35 @@ int main(int argc, char **argv)
         k_browse_open(0);   /* the files, one down from the track's */
         k_browse_move(2);
         shot(dir, PROFS[pi], "sampler_files", &a, 0);
+        k_browse_arm();   /* REC once: delete? */
+        shot(dir, PROFS[pi], "sampler_delete", &a, 0);
         k_browse_close(0);
+        k_smp_assign(0, "break-94bpm.wav");   /* the slices: a chopped loop at its hits, the second row in hand */
+        for (k = 0; k < k_engine_at(idx)->nparams; k++) a.params[0][K_PAGE_SOUND][4 + k] = k_engine_at(idx)->edit[k].def;
+        a.params[0][K_PAGE_SOUND][4 + KSMP_MODE] = KSMP_AUTO; a.params[0][K_PAGE_SOUND][4 + KSMP_SLCS] = 8;
+        a.win = 4;
+        shot(dir, PROFS[pi], "sampler_slice", &a, 1);
+        a.win = 0;
+        a.sound[0] = gidx;   /* the Granular on the sung "ah": POS in the middle, some spray, two voices' grains */
+        for (k = 0; k < k_engine_at(gidx)->nparams; k++) a.params[0][K_PAGE_SOUND][4 + k] = k_engine_at(gidx)->edit[k].def;
+        a.params[0][K_PAGE_SOUND][4 + KGRN_POS] = 60; a.params[0][K_PAGE_SOUND][4 + KGRN_SPRY] = 30; a.params[0][K_PAGE_SOUND][4 + KGRN_DENS] = 100;
+        k_smp_assign(0, "ah-196.wav");
+        shot(dir, PROFS[pi], "granular", &a, 1);
+        a.sound[0] = sidx;   /* the SoundFont: its preset "Test", two keys held */
+        for (k = 0; k < k_engine_at(sidx)->nparams; k++) a.params[0][K_PAGE_SOUND][4 + k] = k_engine_at(sidx)->edit[k].def;
+        a.params[0][K_PAGE_SOUND][4 + KSF2_PRST] = 1;
+        k_smp_assign(0, "keys.sf2");
+        shot(dir, PROFS[pi], "soundfont", &a, 1);
+        a.sound[0] = fidx;   /* the Formant: shut (no voice), then singing A, I and O */
+        for (k = 0; k < k_engine_at(fidx)->nparams; k++) a.params[0][K_PAGE_SOUND][4 + k] = k_engine_at(fidx)->edit[k].def;
+        {   static KAudio q; k_audio_init(&q, SR); }   /* (no voices left from the shots before) */
+        shot(dir, PROFS[pi], "formant_idle", &a, 0);
+        shot(dir, PROFS[pi], "formant_a", &a, 1);
+        a.params[0][K_PAGE_SOUND][4 + KFMT_VOWL] = 64;
+        shot(dir, PROFS[pi], "formant_i", &a, 1);
+        a.params[0][K_PAGE_SOUND][4 + KFMT_VOWL] = 96;
+        shot(dir, PROFS[pi], "formant_o", &a, 1);
+        a.sound[0] = idx;
     }
     return 0;
 }

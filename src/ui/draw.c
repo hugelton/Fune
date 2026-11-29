@@ -3,6 +3,7 @@
 /* The frame: the profiles, the UI's state and the layout of a page, the theme, the cursor's corners, and ui_draw (one
  * frame: the header, the page's picture, its cards, the overlays). The areas are in the other draw_*.c files (draw_int.h). */
 #include "draw_int.h"
+#include "draw_livefx.h"
 
 /* the profiles: one a target (its screen, its controls), from platforms/targets/ (tools/kbuild.py --profiles). Any other
  * screen: k_profile_custom (kreisel --size, --input) */
@@ -11,6 +12,14 @@ static KProfile custom_prof;
 const KProfile *k_profile_custom(int w, int h, unsigned input)
 {
     custom_prof = (KProfile){"custom", w < 160 ? 160 : w, h < 120 ? 120 : h, input, 0, 4};
+    return &custom_prof;
+}
+/* a screen of any size with the layout flags of a named profile (the browser's: no screen timer, no learn file) */
+const KProfile *k_profile_custom_like(const char *base, int w, int h, unsigned input)
+{
+    const KProfile *b = k_profile_find(base);
+    (void)k_profile_custom(w, h, input);
+    if (b) { custom_prof.lay_add = b->lay_add; custom_prof.lay_drop = b->lay_drop; }
     return &custom_prof;
 }
 const KProfile *k_profile_find(const char *n)
@@ -80,6 +89,7 @@ const KApp *sk_app;   /* (the page's tabs, drawn in the little screen) */
 KRect header_page;
 KRect menu_rows[K_PAGE_COUNT];
 KRect mix_strips[K_TRACKS];
+KRect save_name_r;   /* SAVE's song name (a desktop: a double click writes it, D2) */
 KRect mix_ctl[K_TRACKS][6];
 KRect mix_ins[K_TRACKS][2];   /* each strip's two insert slots (the big mixer): a desktop's click opens the effects (the popup) */   /* each strip's controls (the big mixer): fader travel, pan, B1, B2, M, S; drawn at mix_ctl_at */
 uint32_t mix_ctl_at;
@@ -104,7 +114,7 @@ KRect fx_arrows[K_FX_SLOTS][2];   /* FX: each slot's < and > (a pointer or a fin
 KRect header_preset;   /* the desktop's header: the preset's name (a click: the presets to pick from) */
 KRect pat_chip[4];   /* a desktop's tools rail on SEQ: the patterns A .. D, a click picks one (page_tools) */
 KRect tool_slider[2], tool_btn[2];   /* a desktop's open tool: its sliders (x, y), and Cancel, Apply (page_tools) */
-KRect song_col_hdr[K_SONG_VIS], song_row_hdr[K_TRACKS];   /* SONG (a desktop): the scenes' numbers, the tracks' chips: a click selects the column, the row */
+KRect song_col_hdr[K_SONG_VIS];   /* SONG (a desktop): the entries' numbers: a click selects the column */
 KRect lane_lab[K_LANES];   /* DRUM: the lanes' names (a click: that lane in hand, selected for a copy) */
 KRect header_tools;   /* the header's TOOLS button (a touch screen, a page with tools): it opens and closes them */
 KRect mix_fader;   /* the mixer's fader in hand: its handle's travel (y: 100, y + h: 0), drawn at mix_fader_at */
@@ -120,7 +130,17 @@ const char *track_page_name(const KApp *a, KPage page)
 {
     if (phase_env_track(a) && (page == K_PAGE_ENV1 || page == K_PAGE_ENV2)) return page == K_PAGE_ENV1 ? "DCO" : "DCA";   /* (PHASE's one page of
                                                  * DCO DCW DCA: ENV 1 opens it at DCO, ENV 2 at DCA; both were "EG", alike in the menu) */
+    if (a && (a->lay & K_LAY_PAGE_WORDS) && (unsigned)page < K_PAGE_COUNT) {   /* the pages in words, the sound page Sound (the FM-1 keeps its own) */
+        static const char *const WORD[K_PAGE_COUNT] = {"Home", "Step", "Drum", "Roll", "Song", "Sound", "Env 1", "Env 2", "Env dest", "FX", "Mixer",
+                                                      "Bus 1", "Bus 2", "LFO", "Arp", "Scale", "Clock", "Tracks", "Edit"};
+        return WORD[page];
+    }
     return k_page_name(page);
+}
+const char *ui_group_name(const KApp *a, KPageGroup g)   /* a group's name as the menu's title: in words on a K_LAY_PAGE_WORDS screen */
+{
+    static const char *const WORD[K_GROUP_COUNT] = {"Seq", "Glo", "Sound", "Env", "FX", "Edit", "LFO", "Arp", "Pages"};
+    return a && (a->lay & K_LAY_PAGE_WORDS) && (unsigned)g < K_GROUP_COUNT ? WORD[g] : k_group_name(g);
 }
 int drum_track(const KApp *a)   /* the track in hand plays Kreisel's DRUM (its ENV is its lane's, its LFO reaches a lane) */
 {
@@ -225,7 +245,11 @@ void sk_row_frame(KApp *a) { (void)a; sk_row_pulsing = 0; }
 /* Four corners that glide to the focused item. */
 static int draw_cursor(const KApp *a, KCursorVisual *c)   /* 1 while it is still gliding */
 {
-    KRect t = a->save_open ? save_target : a->settings_open && a->settings_sel < menu_rows_n ? menu_rows[a->settings_sel] :
+    KRect t = a->save_open ? save_target :
+#if K_WITH_PLUG_LIST
+              a->settings_open && a->plugs_open ? plugs_target :
+#endif
+              a->settings_open && a->settings_sel < menu_rows_n ? menu_rows[a->settings_sel] :
               a->menu_open && a->menu_selected < menu_rows_n ? menu_rows[a->menu_selected] : k_focus_rect(a);
     if (pad.region == 1 && !a->save_open && !a->settings_open && !a->menu_open && pad.hsel >= 0 && pad.hsel < hdr_tn)   /* (a pad up in the header: its part) */
         t = (KRect){(int16_t)(hdr_tgt[pad.hsel].x - 3), (int16_t)(hdr_tgt[pad.hsel].y - 3), (int16_t)(hdr_tgt[pad.hsel].w + 6), (int16_t)(hdr_tgt[pad.hsel].h + 6)};
@@ -341,23 +365,24 @@ int ui_draw(KApp *a, KCursorVisual *c, uint32_t now_ms)
         sk_c = cv.w == 240 && cv.h == 240 && (a->page == K_PAGE_SOUND || a->page == K_PAGE_EDIT || a->page == K_PAGE_ENV1 || a->page == K_PAGE_ENV2 ||
                                                a->page == K_PAGE_LFO);   /* (header C: the panel lifted into the preset line's room) */
         if (sk_c) { whole.y -= 14; whole.h += 14; }
-        sk_cw = 56; sk_kr = 10; sk_gap = 1; ko_step = 7; sk_side = 0;   /* (the FM-1's sizes; sk_geom lays them to another screen) */
+        sk_cw = 56; sk_kr = 10; sk_gap = 1; sk_side = 0;   /* (the FM-1's sizes; sk_geom lays them to another screen) */
         if (k_page_unused(a, a->page)) pic_unused(a); else
         switch (a->page) {
         case K_PAGE_HOME: pic_home(a); break;
         case K_PAGE_SONG: page_song(a); break;
         case K_PAGE_TRACKS: pic_tracks(a); break;
-        case K_PAGE_STEP: if (a->rows_view) pic_rows(a); else pic_step(a); break;
+        case K_PAGE_STEP: if (a->rows_view) pic_rows(a); else pic_step(a); notes_left(a); break;
         case K_PAGE_DRUM: if (a->rows_view) pic_rows(a); else pic_drum(a); break;
-        case K_PAGE_ROLL: if (a->rows_view) pic_rows(a); else { pic_roll(a); busy |= roll_moving; } break;
+        case K_PAGE_ROLL: if (a->rows_view) pic_rows(a); else { pic_roll(a); busy |= roll_moving; } notes_left(a); break;
         case K_PAGE_SOUND:   /* an engine's own view, by its id (the UI's, never the engine's code); else the vanilla one */
 #if K_WITH_SAMPLES && !defined(KREISEL_BITMAP_FONT)
             if (sampler_view(a)) { busy |= sampler_live; break; }   /* (the Sampler: Linux and macOS) */
 #endif
+            if (formant_view(a)) { busy |= formant_live; break; }   /* (the Formant, every device: its mouth moves) */
             {   uint32_t u = k_engine_uid(a->sound[a->track]);
                 if (!plugin_layout_view(a) && !switch_synth_view(a) && !wide_panel_view(a) && !(u == K_UID('K', 'A', 'N', 'L') && synth_view_kanalog(a)) && !(u == K_UID('K', 'L', 'O', 'F') && lofi_view_sel(a)) &&
                     !(u == K_UID('K', 'T', 'R', 'I') && synth_view_ktrio(a)) && !(u == K_UID('K', 'P', 'H', 'S') && synth_view_kphase(a)) &&
-                    !(u == K_UID('K', 'O', 'G', 'N') && synth_view_korgan(a)) && !(u == K_UID('K', 'E', 'N', 'S') && synth_view_kensemble(a)) &&
+                    !(u == K_UID('K', 'O', 'G', 'N') && synth_view_korgan(a)) &&
                     !(u == K_UID('K', 'F', 'M', '2') && synth_view_kfm2(a)) &&
                     !(u == K_UID('D', 'R', 'U', 'M') && drum_view_sel(a))) pic_synth_vanilla(a);
                 else sk_row_frame(a); }
@@ -366,8 +391,8 @@ int ui_draw(KApp *a, KCursorVisual *c, uint32_t now_ms)
             uint32_t u = k_engine_uid(a->sound[a->track]);
             if (!plugin_layout_view(a) && !wide_panel_view(a) && !(u == K_UID('K', 'A', 'N', 'L') && edit_view_kanalog(a)) && !(u == K_UID('K', 'L', 'O', 'F') && lofi_view_edit(a)) &&
                 !(u == K_UID('K', 'T', 'R', 'I') && edit_view_ktrio(a)) && !(u == K_UID('K', 'P', 'H', 'S') && edit_view_kphase(a)) &&
-                !(u == K_UID('K', 'O', 'G', 'N') && edit_view_korgan(a)) && !(u == K_UID('K', 'E', 'N', 'S') && edit_view_kensemble(a)) &&
-                !(u == K_UID('K', 'F', 'M', '2') && edit_view_kfm2(a)) &&
+                !(u == K_UID('K', 'O', 'G', 'N') && edit_view_korgan(a)) &&
+                !(u == K_UID('K', 'F', 'M', '2') && edit_view_kfm2(a)) && !(u == K_UID('K', 'F', 'M', 'T') && formant_edit_view(a)) &&
                 !(u == K_UID('D', 'R', 'U', 'M') && drum_view_edit(a))) pic_synth_vanilla(a);
             else sk_row_frame(a);
             break; }
@@ -386,7 +411,10 @@ int ui_draw(KApp *a, KCursorVisual *c, uint32_t now_ms)
         if (a->page != K_PAGE_SOUND && a->page != K_PAGE_EDIT && !panel_page(a) && !k_page_unused(a, a->page) && !no_cards(a) && !fx_own(a)) cards(a);   /* (the mixer's cards are the selected track's LEVEL, PAN and sends; SYNTH's are its rows) */
     }
     if (ui_mark) ui_mark(4);
-    if (k_profile_cursor(prof) && !a->tools_open) busy |= draw_cursor(a, c);
+#ifndef KREISEL_BITMAP_FONT
+    if (a->live.page) { draw_live_page(a); busy |= 1; }   /* a computer's Live page (draw_livefx.c): over the page, moving */
+#endif
+    if (k_profile_cursor(prof) && !a->tools_open && !a->live.page) busy |= draw_cursor(a, c);
     if (a->boom && a->boom_ms) {   /* Dynamite: black and white rings from the page's middle over the whole screen (after Kid Pix) */
         const int t = (int)(now_ms - a->boom_ms) > (int)K_BOOM_MS ? (int)K_BOOM_MS : (int)(now_ms - a->boom_ms), band = cv.w >= 400 ? 14 : 9;
         const int cx = whole.x + whole.w / 2, cy = whole.y + whole.h / 2, rmax = (cv.w + cv.h) * 6 / 10 + band;
@@ -398,13 +426,16 @@ int ui_draw(KApp *a, KCursorVisual *c, uint32_t now_ms)
     } else if (a->boom) busy = 1;
     if ((a->tools_open || rail.w) && !a->menu_open && !a->save_open) page_tools(a);   /* over the page, the pattern left in sight (a big screen: always) */
     if (!ctx.open) draw_hover(a);   /* (a pointer: what it is over, lit; over the tools too) */
+    draw_strip(a);   /* GLO held: the scenes and the mutes, from the bottom (over the page, under a modal) */
     if (a->settings_open) page_settings(a);   /* a modal over the page */
     draw_hint(a);   /* over everything, the cursor too */
     draw_balloon(a);   /* (the others: from the top, the same box) */
     draw_save_ask(a);   /* (a menu fills its selected row, cursor or not) */
+    draw_dialogs(a);
     draw_popup();   /* (a desktop's right click, an insert's list: over everything) */
     draw_tempo_pop(a);
-    busy |= a->group_held >= 0 || k_balloon_active(&a->balloon, now);   /* a hold waits on the clock; a popup fades, and one frame more draws it gone */
+    busy |= a->home_held && !a->home_fired;   /* (HOME held: its strip rises, its ring counts down) */
+    busy |= a->group_held >= 0 || k_balloon_active(&a->balloon, now) || k_link_blinking(a, now);   /* a hold waits on the clock; a popup fades, and one frame more draws it gone */
     if (!busy && (sk_row_pulsing || plug_scope_on || a->out_lv[0] || a->out_lv[1])) return 2;   /* only the row in hand breathing, or the meter falling: a slow
                                                  * animation (a frame every 100 ms will do) */
     return busy;

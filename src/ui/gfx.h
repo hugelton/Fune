@@ -90,6 +90,7 @@ void g_line(GCanvas *c, int x0, int y0, int x1, int y1, int thickness, uint32_t 
  * (0..100) lit, and a mark at the end of it. bipolar: the arc runs from the top (a pan); else from the start. A shared
  * part: the mixer uses it, and any page that wants a knob's face. */
 void g_knob(GCanvas *c, int cx, int cy, int r, int v, int bipolar, uint32_t arc, uint32_t ring, uint32_t mark);
+void g_knob_skirt(GCanvas *c, int cx, int cy, int r, int v, int bipolar, uint32_t rim, int lit);   /* a skirted knob (K_ST_SKIRT): skirt r, cap, pointer */
 void g_icon(GCanvas *c, int x, int y, int size, GIcon id, uint32_t col);
 void g_icon2(GCanvas *c, int x, int y, int size, GIcon id, uint32_t bg, uint32_t fg);   /* the face, then the line work */
 void g_text_box(GCanvas *c, int x, int y, int w, int h, GFont f, const char *s, uint32_t col, int align);   /* -1 left, 0 centre, 1 right; centred vertically */

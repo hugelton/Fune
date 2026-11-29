@@ -84,6 +84,13 @@ static int record_ok(const uint8_t *p, const KImageHeader *h)
         if (x->size >= offsetof(KPluginExt, layouts) && !FN_OK(x->attach)) return K_IMG_E_POINTER;
         if (x->size >= offsetof(KPluginExt, draw) + sizeof x->draw && !FN_OK(x->draw)) return K_IMG_E_POINTER;
         if (x->size >= offsetof(KPluginExt, nlayouts) && x->layouts && !DATA_OK(x->layouts, sizeof *x->layouts)) return K_IMG_E_POINTER;
+        if (x->size >= offsetof(KPluginExt, long_name) + sizeof x->long_name && x->long_name && !DATA_OK(x->long_name, 1)) return K_IMG_E_POINTER;   /* (1.6) */
+        if (x->size >= offsetof(KPluginExt, npresets) + sizeof x->npresets && x->presets) {   /* (1.5: its presets, names and words in the image) */
+            unsigned k;
+            if (!DATA_OK(x->presets, x->npresets * sizeof *x->presets)) return K_IMG_E_POINTER;
+            for (k = 0; k < x->npresets; k++)
+                if ((x->presets[k].name && !DATA_OK(x->presets[k].name, 1)) || (x->presets[k].set && !DATA_OK(x->presets[k].set, 1))) return K_IMG_E_POINTER;
+        }
     }
     if (!r.dsp) return 0;   /* (k_plugin_register says whether it may have none) */
     if (r.kind == K_PLUG_EFFECT) {

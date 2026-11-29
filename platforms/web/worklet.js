@@ -29,11 +29,20 @@ class KreiselProcessor extends AudioWorkletProcessor {
     const x = this.x, o = outputs[0];
     if (!x) return true;
     const L = o[0], R = o[1] || o[0], n = L.length;
-    const p = x.ka_render(n) >>> 2, f = new Float32Array(x.memory.buffer, p * 4, n * 2);
-    for (let i = 0; i < n; i++) { L[i] = f[2 * i]; if (R !== L) R[i] = f[2 * i + 1]; }
+    // any block size (128 today; a browser may hand more or an odd count): rendered in pieces the audio module takes (<= 1024 frames)
+    for (let done = 0; done < n;) {
+      const m = Math.min(n - done, 1024);
+      const f = new Float32Array(x.memory.buffer, x.ka_render(m), m * 2);
+      for (let i = 0; i < m; i++) { L[done + i] = f[2 * i]; if (R !== L) R[done + i] = f[2 * i + 1]; }
+      done += m;
+    }
     if ((this.n++ & 3) === 0) {   // ~ every 11 ms
       const s = x.ka_playing() ? x.ka_step() : -1;
       if (s !== this.lastStep) { this.lastStep = s; this.port.postMessage({ step: s }); }
+    }
+    if ((this.n & 7) === 1 && x.ka_live_on && x.ka_live_on()) {   // (a Live page up: its waveform and spectrum, ~every 23 ms)
+      const b = new Uint8Array(x.memory.buffer, x.ka_live_ptr(), x.ka_live_size()).slice();
+      this.port.postMessage({ live: b.buffer }, [b.buffer]);
     }
     return true;
   }

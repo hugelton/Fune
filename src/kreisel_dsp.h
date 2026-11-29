@@ -12,6 +12,9 @@
 #define K_TRACKS 4      /* (kreisel.h: a platform's own) */
 #endif
 #define NPART K_TRACKS  /* parts: one a track */
+/* (interface 1.5) the memory the host keeps for each part, for the engine the track has now (engine_t.mem asks for up to this; the
+ * engine finds it with KHostApi.part_mem): the same on every device, so a plugin that fits one fits all */
+#define K_PART_MEM 2048u
 
 enum { P_ATK, P_DEC, P_SUS, P_REL, P_FTYPE, P_ED_PIT, P_ED_FLT, P_ED_SHP, P_E0, P_E1, P_E2, P_E3, P_E4, P_E5, P_E6, P_E7,
        P_E8, P_E9, P_E10, P_E11, P_E12, P_E13, P_E14, P_E15, P_E16, P_E17, P_E18, P_E19,   /* the engine's own, edit[0 ..] */

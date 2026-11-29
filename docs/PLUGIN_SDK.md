@@ -1,14 +1,19 @@
 # Plugin SDK and API
 
 How to write a sound engine for Fune (the code: Kreisel) and how the host takes it in. The reasons behind the rules are in
-this page is the reference.
+[PLUGINS.md](PLUGINS.md); this page is the reference.
 
 **Status (2026-11-05).** The record, the descriptor, the DSP interface, the needs check and the registry are in place and
 tested. **On the desktop (SDL) a plugin is a shared library loaded at start** (below: *Building one*); the first is
-FM2 (`plugins/fm2`), tested by `tests/plugin_test.c`. On the FM-1 a plugin is still built into the firmware: loading one from
-its flash (installed from the web IDE) is not done yet. Effects (`K_PLUG_EFFECT`) have a mono Q15 DSP ABI and play in the
+FM2 (`plugins/fm2`), tested by `tests/plugin_test.c`. On the FM-1 a plugin is an image in its flash, installed from the web
+app or the console (*On the FM-1*, below; 2026-11-12 and 2026-11-22). Effects (`K_PLUG_EFFECT`) have a mono Q15 DSP ABI and play in the
 track inserts. A plugin may lay out its own SOUND and EDIT with the host's widgets (*Screens*, 2026-11-11); without a layout
 the host shows it with the vanilla view.
+
+**2026-11-22, interface 1.5.** A part's memory and a post stage (`engine_t.mem`, `.post`, `KHostApi.part_mem`), a plugin's own
+factory presets (`KPluginExt.presets`). ENSEMBLE and VECTOR, built in until then (switched off since 2026-11-06/07), are the first
+real plugins on them: `extern/fune-plugins/ensemble`, `extern/fune-plugins/vector`, played bit for bit as the built-in engines were
+(`tests/ens_vec_plugin_test.c`).
 
 **2026-11-12.** One header holds the contract and its version: `src/kreisel_engine_api.h` (in `sdk/kreisel_sdk.h`). The
 built-in engines and effects are records of the same kind, with their DSP in them, and pass the same check as a plugin
@@ -16,7 +21,13 @@ built-in engines and effects are records of the same kind, with their DSP in the
 `tests/sdk_example_test.c` (*A minimal engine*, below).
 
 **2026-11-12, the FM-1.** A plugin for the FM-1 is an image in its flash, run in place, installed over the USB console
-(*On the FM-1*, below). Built and checked on the host; **not yet run on a device**.
+(*On the FM-1*, below). Built and checked on the host; **not yet run on a device**: what only the hardware can confirm is in
+[FM1_PLUGIN_TEST.md](FM1_PLUGIN_TEST.md).
+
+**Check it.** `fune-plugin-check` (`build/fune-plugin-check`, [PLUGIN_CHECK.md](PLUGIN_CHECK.md)) loads a plugin library as the host
+does, against the FM-1's room and the desktop's, says every refusal in words, describes the plugin, plays it (silence, clipping,
+DC, runaway, A4, time per block on your machine), writes a WAV and screenshots of its pages and a JSON for CI. Run it on a
+plugin before you ship it.
 
 ## The parts of a plugin
 
@@ -142,8 +153,82 @@ Your engine is an `engine_t` (`src/kreisel_engine_types.h`); the host calls thes
 | `block(t)` | once a block and part, before its voices (shared state: an LFO, a rotor) | no |
 | `amp(t, v, adsr)` | once a control tick: your own amplitude curve from the ADSR value (Q15) | no |
 | `keep` | bits of `v->s[]` kept when a sounding voice is retriggered | no |
+| `mem` | bytes of the part's memory it keeps its state in, up to `K_PART_MEM` (2048): *A part's memory and a post stage* | no |
+| `post(t, out, n)` | once a block and part, after its voices, on their sum: an effect of the engine's own (a chorus) | no |
+| `poly` | the most voices a track plays this engine with (0: the device's); 1 a mono engine (interface 1.7) | no |
 
-Other `engine_t` members (`ownenv`, `done`, `post`, `keys`, `mem` ...) are not called by Kreisel yet; leave them 0.
+Other `engine_t` members (`ownenv`, `done`, `keys` ...) are not called by Kreisel yet; leave them 0.
+
+### A part's memory and a post stage (interface 1.5, 2026-11-22)
+
+Some engines keep state for the whole part, not a voice: a table they remix when a value moves (VECTOR's morphed wave), an effect
+over the sum of the voices (ENSEMBLE's chorus: one 512-sample delay a part, not one a voice). The SDK gives them both, the same on
+every device; no layout changed (`engine_t.mem` and `.post` were there, not called).
+
+- **`mem`**: how many bytes of the part's memory the engine needs, at most `K_PART_MEM` (2048: an engine that asks for more gets
+  none, `part_mem` returns 0; the core never looks inside a DSP, so registering does not refuse it). The host keeps `K_PART_MEM` bytes for each part, for the engine the track has now (a part plays one engine at a time), and
+  zeroes them when the track turns to an engine that asks for some. Find them with the host's `part_mem(t)` (`KHostApi`, from
+  `attach`): the `t` your DSP was given in, the region out, 8-aligned, the same for every call while the track keeps your engine.
+  Your own `.bss` stays for a little state of the whole plugin (on the FM-1 its pool is 2 KiB for every image together); the
+  parts' memory is the host's and does not count in `KPlugin.ram`.
+- **`post(t, out, n)`**: called once a block and part after its voices, on their sum in `out` (`n` = 32), to change in place;
+  `t->p` holds the part's values. It is called while it returns 1, also with no voice sounding (a tail, an LFO that keeps its
+  phase); return 0 once it is silent and it is called again only when a voice sounds. While it returns 1 the track is never
+  skipped as idle.
+- **Leaving the engine**: when the track turns to another engine while your `post` still sounds, the host calls it on silence for
+  16 more blocks (512 samples) with your values as the track left them, fades its output linearly to nothing and adds it to the
+  new engine's (a chorus rings out, no click), unless the new engine asks for the part's memory itself (then the tail stops).
+- `block(t)` (before the voices) and `post` are where the part's state is worked out; `render` reads it (VECTOR's table).
+
+```c
+static void *(*part_mem)(const void *part);
+static void my_attach(const KHostApi *h)
+{   /* (an older host has no part_mem: then play without it, or stay silent) */
+    part_mem = h->size >= offsetof(KHostApi, part_mem) + sizeof h->part_mem ? h->part_mem : 0;
+}
+typedef struct { int16_t delay[512]; uint16_t wr; } Part;   /* 1026 bytes: under K_PART_MEM */
+static uint32_t my_post(track_t *t, int32_t *out, uint32_t n)
+{
+    Part *q = part_mem ? part_mem(t) : 0;
+    if (!q) return 0;
+    /* ... out[i] through the delay ... */
+    return 1;
+}
+static const engine_t MY_DSP = {.render = my_render, .mem = sizeof(Part), .post = my_post};
+```
+
+The examples: `extern/fune-plugins/ensemble` (its chorus in `post`, the delay in the part's memory), `extern/fune-plugins/vector` (its morphed table in
+the part's memory, remixed in `block`).
+
+### A mono engine: `poly`, `voice_t.legato` (interface 1.7, 2026-11-22)
+
+`poly = 1`: every note of the track goes to one voice. A note that comes while that voice's last note is still held (a live
+legato, or in the sequencer a note longer than its step: it overlaps the next) restarts the same voice, and `note_on` finds
+`v->legato` 1; a note after the last one was let go finds it 0. So a bass line engine slides only where the notes overlap
+(`extern/fune-plugins/acid`). `v->vel` is the note's velocity (1 .. 127); Fune's steps keep one each, and the FM-1's keys give Soft / Mid / Hard.
+The device's room counts a mono engine's `cost` once, not once a voice. Nothing moved: `legato` sits where `voice_t` had two bytes
+of padding (`kreisel_audio.c` asserts the offsets). An older host plays the engine poly and leaves `legato` 0 (no slides).
+
+### Fewer voices for a heavy setting: `KPluginExt.voices` (interface 1.9, 2026-11-23)
+
+`poly` is the engine's, whatever its values. An engine whose settings cost very differently (a model of Macro twice another's) says
+`cost` for its light ones and, through its extension, how many voices a part plays now:
+
+```c
+static uint8_t my_voices(const void *part)   /* 0: as poly and the device say */
+{
+    const track_t *t = (const track_t *)part;
+    const uint32_t room = host ? host->cost : 0, nv = host ? host->voices : 0;   /* (KHostApi, from attach) */
+    const uint32_t each = t->p[P_E0 + E_MODE] == MODE_HEAVY ? 2 * MY_COST : MY_COST;
+    if (!room || !nv || room >= each * nv) return 0;                               /* the device has the time: all */
+    return (uint8_t)(room / each ? room / each : 1);
+}
+```
+
+The host asks at each note and once a block: the voices over it are let go into their release (as the device's load guard does),
+so turning to a heavy setting while a chord is held thins it at once. Say it from the device's room (`KHostApi.cost`, `.voices`),
+never its name: a desktop's 2000 us keeps every voice. Count it from your engine's measured cost (`extern/fune-plugins/macro`: each
+model counted on fm1-emu, `dev/emu_cost.py`). An older host has no such field and plays all voices.
 
 ### Reading your parameters
 
@@ -158,7 +243,9 @@ void render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m);
 
 - `m->inc`: the phase increment of the note (32-bit phase, 2^32 a cycle); `m->pitch16` the pitch in 1/16 semitone;
   `m->fine` a residual detune (1/4096).
-- `m->cutoff`, `m->shape`: the host's modulation, `0 .. 127 << 8`, to add to your own (see `nomod`).
+- `m->cutoff`, `m->shape`: the host's modulation, in `<< 8` units of a 0 .. 127 value (see `nomod`). `m->cutoff` is an offset, 0
+  with none: add it to your own. **`m->shape` is centred: `64 << 8` with none**; take `m->shape - (64 << 8)` as the offset
+  (Macro version 2 added it whole, so its MORF sat half a turn up: fixed in version 3, 2026-11-26).
 - Add your output into `out[i]` (do not overwrite: voices sum), through `voice_amp(s, m, i)`, which applies the envelope,
   the velocity and the LFO's amplitude. Keep `s` about +-16000 (Q15 with headroom).
 - Per-voice state: `v->ph[0..2]` (phases) and `v->s[0..7]` (filters, envelopes, noise). Anything larger: your own arrays,
@@ -183,8 +270,9 @@ void k_plugin_set_caps(const KDeviceCaps *caps); /* the platform's room, at star
 int k_plugin_fits(const KPlugin *p, const KDeviceCaps *c, uint32_t used); /* the installer's check */
 ```
 
-The registry copies the record; your descriptor and DSP must outlive it. Up to `K_PLUGIN_SLOTS` (8) plugins sit after the
-built-in engines; ALGORITHM (or the engine box's < >) steps through them all.
+The registry copies the record; your descriptor and DSP must outlive it. Up to `K_PLUGIN_SLOTS` synth plugins sit after the
+built-in engines (8 on the FM-1 and the SMK-37; 16 on the desktop, the Zero and the web, where the Sampler, Granular and SF2
+take three; a device's count is in its `platforms/targets/*.toml`), and `K_EFFECT_PLUGIN_SLOTS` (8) effect plugins; ALGORITHM (or the engine box's < >) steps through them all.
 
 | Refusal | Why |
 | --- | --- |
@@ -217,7 +305,7 @@ built-in engines; ALGORITHM (or the engine box's < >) steps through them all.
 | Number | Where | What it means |
 | --- | --- | --- |
 | `K_ENGINE_API_MAJOR` | `KPlugin.abi` (= `K_PLUGIN_ABI`, 1) | the layouts of `KEngine`, `KParamDesc`, `engine_t`, `voice_t`, `vmod_t`, a part's prefix, the record's first `K_PLUGIN_SIZE_1` bytes. Another one is refused. Changes only when a layout must. |
-| `K_ENGINE_API_MINOR` | `KPlugin.size`, `KPluginExt.size`, `KHostApi.size` | what has been appended (3: the needs, `lane_notes`, `ext`; 4: a drum's values for each lane, no layout changed: *A synth that is a drum*). An older plugin's missing fields read 0 ("not said"); a newer plugin's unknown fields, and widgets of an unknown kind, are ignored. |
+| `K_ENGINE_API_MINOR` | `KPlugin.size`, `KPluginExt.size`, `KHostApi.size` | what has been appended (3: the needs, `lane_notes`, `ext`; 4: a drum's values for each lane, no layout changed: *A synth that is a drum*; 5: a part's memory and a post stage, `KHostApi.part_mem`, `KPluginExt.presets`, no layout changed: *A part's memory and a post stage*, *Factory presets*; 6: `KPluginExt.long_name`: *A long name*; 7: a mono engine, `engine_t.poly` and `voice_t.legato`, no layout changed: *A mono engine*). An older plugin's missing fields read 0 ("not said"); a newer plugin's unknown fields, and widgets of an unknown kind, are ignored. |
 | your `version` | `KPlugin.version`, kept by a song beside your id | 1 .. 255. Raise it when your parameters change. |
 
 How a song finds your values again: by your id, then **each value by its parameter's id**, the hash of its label
@@ -315,8 +403,24 @@ with plugins that ended in a fault, a watchdog reset or a boot that never got he
 | `plugoff N`, `plugon N`, `plugerase N` | from the next start (on also takes it now when it can) |
 
 A plugin whose id is live already (a new version) is written but plays from the next start, the newest of them; erase the old
-one then. A Web IDE does what `fm1_plugin.py` does: ask `plugput`, add `base` (or `ram`, bit 31) to each relocated word, set
-the header's `base`, `ram`, `nreloc` 0 and both CRCs, send it.
+one then. The web app does what `fm1_plugin.py` does (below): ask `plugput`, add `base` (or `ram`, bit 31) to each relocated
+word, set the header's `base`, `ram`, `nreloc` 0 and both CRCs, send it.
+
+**From the web app** (2026-11-22; Chrome or Edge on a computer, the FM-1 on USB): the file mark's menu, **Plugins** (or a `.kpl`
+dropped on the page). The sheet lists the FM-1's images (`plugs`: name, id, version, kind, size, live or not, on or off) with a
+switch (`plugon` / `plugoff`) and an erase (`plugerase`, asked twice; not for one that is live) each, and installs a `.kpl`
+picked or dropped: it is read and checked as `kpl_build.py` checks it, compared with the room `plugs` gives (flash in whole
+sectors, the RAM pool, the eight places: drawn as bars, the file's share striped, red when it does not fit), then linked for the
+place `plugput` names and sent, a ring round the button for its progress. While the FM-1 plays the writes wait: the sheet
+shows its play key lit, an arrow and the stop key. Linked, it uses the Link's port (no second port); else it opens the port
+itself and closes it with the sheet. The code: `platforms/web/fm1_plugins.js` (the file, the linker, the console steps; no
+page), `fm1_plugins_sheet.js` (the sheet). Tested: `tests/fm1_plugins_test.mjs` (ctest `fm1_plugins_web_test`: the linker gives
+`fm1_plugin.py`'s bytes for BEEP and FLAT at three places, RAM relocations too; a pretend console: the list, the room, an install,
+a second version of a live id, refusals while playing, no room, no RAM, full, off, on, erase) and `platforms/web/e2e_test.mjs`
+(over the Link to a pretend FM-1). **Not yet tried on a real FM-1.**
+
+The FM-1 itself can list them too, behind a build switch for now (`K_WITH_PLUG_LIST`): settings, System, Plugins; a row's name, version, size and state (Live, Off, Fail), the
+free flash; SELECT the row, SAVE its menu (On / Off, Erase: only an image not live, asked), HOME back; nothing written while it plays.
 
 **What each costs the firmware:** 2704 B of RAM (the pool 2048, the list of eight images 608), 6.6 KB of code; RAM headroom
 8456 -> 5752 B.
@@ -403,7 +507,21 @@ typedef struct KPluginExt {
     void (*attach)(const KHostApi *host);    /* at registration: what the device is (0: not wanted) */
     const KLayout *layouts; uint8_t nlayouts;
     void (*draw)(const KDraw *g, int id, const int16_t *values, int n);   /* a picture's drawing */
+    const KPreset *presets; uint8_t npresets;   /* (1.5) its factory presets: Factory presets */
 } KPluginExt;
+```
+
+### Factory presets (interface 1.5, 2026-11-22)
+
+`KPluginExt.presets`: the plugin's own factory presets, each a name and its settings over the engine's defaults, written as the
+host's own are (`src/presets_factory.c`): `LABEL=V` a parameter by its label (a number, or one of a list's names), `A= D= S= R=` the
+amplitude envelope (0 .. 100), `L.LABEL=V` the LFO page's, `P.LABEL=V` the engine's own value whatever its label (a label that
+is one of A D S R, as Vector's corners: `P.A=SINE`). PRESETS steps through them before the user's, as it does a built-in
+engine's; a word that sets nothing is skipped (`k_factory_check`, run by the tests, counts them).
+
+```c
+static const KPreset PRESETS[] = {{"Cellos", "BASS=60 CELLO=110 VIOLA=40 VLN=0 TONE=70 A=30 D=50 S=90 R=50"}, /* ... */};
+static const KPluginExt EXT = {sizeof(KPluginExt), K_PLUGIN_EXT_VERSION, my_attach, LAYOUTS, 4, my_draw, PRESETS, 4};
 ```
 
 ### What the device is: `KHostApi`
@@ -412,6 +530,8 @@ The plugin is told what the device **has**, never its name: the sample rate, the
 a fast FPU), the screen's kind (`K_SCR_SQUARE` the FM-1's 240 x 240, `K_SCR_SMALL` about 320 x 170 .. 200, `K_SCR_LARGE` a
 desktop) and size, its knobs and its inputs (`K_IN_KNOBS`, `K_IN_KEYS`, `K_IN_PAD`, `K_IN_TOUCH`, `K_IN_KEYBOARD`, `K_IN_MOUSE`).
 `attach` gets a pointer the host keeps current (the screen is known once the UI starts): keep it, read it when you need it.
+Since interface 1.5 (`K_HOST_API_VERSION` 2) it also carries a call, `part_mem(t)`: the part's memory (*A part's memory and a post
+stage*); check `size` before you take it.
 
 ### Layouts: `KLayout`, `KWidget`
 
@@ -431,7 +551,9 @@ preset and the engine's `< name >` stay the host's). Each widget takes a rectang
 | `K_W_PICTURE` | none (`param`: its number) | your drawing (`draw`) |
 
 Styles (bits): `K_ST_FLAT` (no rings, handles or rounding: a bar's fill is the value), `K_ST_FRAME`, `K_ST_NOLABEL`,
-`K_ST_NOVALUE`, `K_ST_ACCENT`, `K_ST_LARGE`. Colours are the theme's, so a layout follows the theme and the track's colour.
+`K_ST_NOVALUE`, `K_ST_ACCENT`, `K_ST_LARGE`, and (interface 1.8, 2026-11-23) `K_ST_SKIRT`: a knob as an instrument's, drawn by the
+host anti-aliased on every screen: a big black knob with a bevel lit from above and one pale pointer at the value (the accent
+while the knobs hold its row), as large as its cell allows (no cream skirt). An older host ignores the bit: its plain knob. Colours are the theme's, so a layout follows the theme and the track's colour.
 
 - **The knobs still take the page's parameters four at a time, in `edit[]`'s order** (the FM-1's K1 .. K4: the row in hand is
   lit). Put a row's four where you like; keep them together if the device has knobs.
@@ -446,7 +568,12 @@ Styles (bits): `K_ST_FLAT` (no rings, handles or rounding: a bar's fill is the v
 
 Inside a picture's frame the plugin draws with the calls in `KDraw`: `fill`, `line`, `text` (the small font), `text_w`,
 `scope` (the track's sound, as `K_W_SCOPE` shows it). Coordinates from (0, 0) to (`w` - 1, `h` - 1), integers; colours
-`K_COL_BG`, `K_COL_FAINT`, `K_COL_LINE`, `K_COL_MID`, `K_COL_TEXT`, `K_COL_ACCENT`, `K_COL_ALERT`. Nothing leaves the frame (a
+`K_COL_BG`, `K_COL_FAINT`, `K_COL_LINE`, `K_COL_MID`, `K_COL_TEXT`, `K_COL_ACCENT`, `K_COL_ALERT`. **`KDraw.version` 2**
+(2026-11-22): a colour may also be the picture's own, `K_COL_RGB(r, g, b)` (the wood of an instrument, whatever the theme); a
+host of version 1 draws it as `K_COL_TEXT`, so ask `g->version >= 2` first and keep to the theme's colours on an older one. The
+host's widgets stay in the theme. A widget drawn before another lies under it: a picture first in the table is the ground the
+knobs stand on (MINI's panel). `K_W_VALUE` with `K_ST_NOVALUE` is a label alone, still the parameter's node (a switch the
+picture draws). Nothing leaves the frame (a
 line that would is not drawn, a text that would not fit is not drawn). `lit`: the knobs hold the parameters it shows. A frame
 has a budget of 400 calls: past it a call does nothing, so a picture can slow a frame, never stop it.
 
@@ -520,12 +647,80 @@ parameters as on any SOUND table. EDIT stays the kit's (`K_LPAGE_EDIT`).
 An outside drum's first ten parameters are each lane's own (2026-11-12, *A synth that is a drum*): the table shows and turns the
 lane in hand's, the lane named over it (the one the keys play); its parameters from the eleventh on are the track's, as DRUM's kit.
 
+### A long name: `KPluginExt.long_name` (interface 1.6, `K_PLUGIN_EXT_VERSION` 3, 2026-11-22)
+
+`KEngine.name` is what the cards and the FM-1 show: about four letters ("EPNO"). Where a screen has room (a wide page's head, the
+web's engine list) the host shows `long_name` instead, when the plugin gives one ("E.Piano"; ASCII, 1 .. 23 characters; 0 or an
+older `KPluginExt`: the name everywhere). `k_engine_long_name(engine)` is the host's (a built-in engine's is its name).
+
+```c
+static const KPluginExt EXT = {sizeof(KPluginExt), K_PLUGIN_EXT_VERSION, 0, LAYOUTS, NLAYOUTS, draw, PRESETS, NPRESETS, "E.Piano"};
+```
+
+### Tables on the web (2026-11-22)
+
+On the web (`K_LAY_ENGINE_LIST`) a table is drawn at its own size, not stretched over the page: each cell as large as its widgets
+ask (a knob its label, ring and value close together: 64 x 74; a slider 44 x 124 or lying 124 x 44; a picture, a scope or an ENV
+160 x 72; spread over the cells the widget takes), smaller only where the room is short; framed as a section and centred. A big
+screen's SOUND shows SOUND's and EDIT's tables side by side where they fit, else one over the other; an effect's table in its rack
+unit sits centred under the unit's window. Other screens are as they were.
+
+## An electric piano: EPNO (`extern/fune-plugins/epiano`, 2026-11-22)
+
+An official plugin, id `epno`: a tine from two sine operators (ratio 1, the index from the velocity, falling fast after the
+strike), a short strike partial, the tonebar (the modulator heard on its own), a pickup (an asymmetric soft clip, its drive from
+BARK and the velocity), a tremolo; the envelopes in a log domain, key scaled. Integers only, no divide or 64-bit product a block or
+a sample. SOUND TINE BARK DCAY TREM, EDIT TONE BODY REL VEL; macros TONE BARK TREM DCAY; six presets; a picture (the tine over
+its pickup, moving with the track's sound); its presets through `KPluginExt.presets` (*Factory presets*). `tests/epiano_test.c` plays it; the FM-1's image is 8280 bytes (3 sectors), 64 bytes of RAM.
+
+### A mono synth drawn as its instrument: MINI (`extern/fune-plugins/mini`, 2026-11-22)
+
+A three-oscillator monophonic synthesizer of the early-1970s kind (id `mini`), **GPL-3.0-or-later, based on CA-72 by Idle
+Foundry**: a small integer port of CA-72's light voice, the same C on every device. Its folder carries its own licence and notices
+and nothing of it is in Fune's core (the core's CMake only adds the folder). What it shows of the SDK:
+
+- **Laws as tables.** The port's laws are tables generated from CA-72's own functions (`extern/fune-plugins/mini/tools/mini_gen`, not part
+  of the build), so the C stays small and has no division in its sample loop.
+- **Mono on a polyphonic host, no change to the interface.** Each key is a host voice; the part's instrument (its state in the
+  part's memory, interface 1.5) takes their keys (last-note priority, single triggering, glide), and one voice, the render voice,
+  plays it at full: the instrument's own VCA shapes the loudness, and `amp` keeps that voice alive while the instrument sounds
+  (`env` held up), the others silent and let go at once.
+- **Its loudness contour's knobs are the track's ENV 1** (A D S from `P_ATK` .. in the part's `p`; R above 0 the DECAY switch).
+- **Its panel is a picture under the host's knobs**, one table a screen kind (SQUARE, SMALL, LARGE): the wood (`K_COL_RGB`), the
+  panel and its sections in the picture, the knobs the host's in `K_ST_SKIRT` (interface 1.8); the switches are rockers in the
+  picture over a `K_W_VALUE` with `K_ST_NOVALUE` (the label alone).
+- Factory presets as KPreset words (`mini_presets.h`).
+- Cost: one voice sounds whatever is held. fm1-emu: 10.8 k instructions a block at the defaults (12.7 k with oscillator 3, noise,
+  full EMPHASIS and the wheel; a voice of Retro ~11.5 k), declared as 7 us a voice (the room multiplies by six). Image ~33 KB,
+  8 bytes of RAM (the rest in the part's memory).
+
+## Publishing: the catalog (2026-11-23)
+
+The official plugins (hugelton/fune-plugins) are listed in a signed catalog that Fune's web app shows as its Library
+(`docs/WEB_ALPHA.md`) and installs from; nobody needs to fork the firmware for a sound. To add one:
+
+1. Its folder in fune-plugins: the C file, its tables, `LICENSE`, and a `plugin.json`:
+   `id` (the record's uid, four characters), `name`, `long_name`, `version` (the record's version, 1 .. 255), `kind` (synth,
+   drum, effect), `license` (SPDX), `author`, `credits` (optional: "Based on ..."), `summary` {en, ja}, `source` (the C file
+   `kpl_build.py` builds), `devices` (fm1, desktop, zero, web), `fm1_note` {en, ja} (optional: a cost worth saying), `tags`.
+2. `python3 tools/catalog.py --fune <Fune> --key <key.pem>` in fune-plugins: it builds the desktop library, runs
+   `fune-plugin-check` on it (it must pass; its shots and its WAV make the picture and the 4.5 s Opus preview), builds the
+   FM-1 image with `tools/kpl_build.py` (or takes one with `--kpl-from`), checks that the record, the image and plugin.json say
+   the same id and version, and writes `catalog/`: `kpl/`, `thumbs/`, `previews/`, `index.json` (format 1, a serial that only
+   rises; per plugin and version each file's size and SHA-256, the FM-1's flash, RAM, cost and interface) and `index.json.sig`
+   (ECDSA P-256 over the index's bytes). Tested by `tools/catalog_test.py`.
+3. **Versions are never replaced**: an id and version already in the index keep their files; if the source changed, the tool
+   stops until the version is raised. Its words (summary, tags) may be corrected without a new version.
+
+The signing key never lives in a repository (a path or `FUNE_CATALOG_KEY`); the web app holds only its public half.
+
 ## Still to come
 
 - A layout for the built-in engines through the same tables (their hand-drawn FM-1 views stay until then).
-- The FM-1's images on a device (*On the FM-1*: built, not yet run); installing them
-  from the web IDE (the same steps as `fm1_plugin.py`; the installer checks `k_plugin_fits` against the device's room first);
-  a screen that lists them (the console only for now).
+- The FM-1's images on a device (*On the FM-1*: built, not yet run: [FM1_PLUGIN_TEST.md](FM1_PLUGIN_TEST.md)). Installing
+  them from the web app is made (2026-11-22, not yet tried on a device); it checks the room `plugs` reports, not yet the
+  record's needs (`k_plugin_fits`: the FM-1 checks those when it registers the plugin). The FM-1's own list waits for the
+  owner's look at its mockup (`K_WITH_PLUG_LIST`).
 - Effect buses: track inserts are supported; shared effect buses are not yet plugin-routed.
 - What the screen says for a track kept because the song's engine is newer than the one here (`k_track_newer`): it says NO
   PLUGIN for now.
@@ -555,7 +750,7 @@ as before it was there: `tests/fx_golden_test.c`). On the FM-1 an insert's knobs
 | --- | --- | --- |
 | DIST | DRIV TONE LVL | (as it was) |
 | CHO | RATE FDBK DPTH | the sweep's depth, 0 .. 1.5x (1x at 50) |
-| DLY | TIME FDBK SYNC | a switch: on, TIME steps through the song's tempo, 1/32 .. 1/1 with triplets and dotted (a division longer than the line is halved until it fits: 1 s, the FM-1's 0.27 s) |
+| DLY | TIME FDBK SYNC | a switch: on, TIME steps through the song's tempo, 1/32 .. 1/1 with triplets and dotted (a division longer than the line is halved until it fits: 1 s, the FM-1's 0.54 s, its line at half rate) |
 | REV | SIZE DCAY TONE | the tail's damping: darker below 50, brighter above |
 | GAIN | GAIN PAN SAT | PAN: a balance of the track after its inserts (the chain is mono), as far as MIX lets it; SAT a switch, a soft clip after the gain |
 | FILTER | CUT RES MODE | (as it was) |

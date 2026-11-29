@@ -3,7 +3,7 @@
 #ifndef KREISEL_SDL_IOCONF_H
 #define KREISEL_SDL_IOCONF_H
 #include "kreisel.h"
-/* io.conf (): the inputs' settings in a file the owner edits,
+/* io.conf: the inputs' settings in a file the owner edits,
  * in the app's data folder. The Connect tab is a window on its [midi] part; a change there is written back into the file in place
  * (its comments and other lines kept).
  *   [midi]  in = all | none | a part of a port's name     channel = all | 1 .. 16     clock = internal | follow     out = on | off

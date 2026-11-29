@@ -36,6 +36,7 @@ static void arp_mode_switch(KAudio *a, int t, int old_mode, int new_mode)
 {
     unsigned i, k;
     arp_release(a, t);
+    for (i = 0; i < K_ARP_LIVE_MAX; i++) if (a->arp_live[t][i].up) a->arp_live[t][i].vel = a->arp_live[t][i].up = 0;   /* (Hold's: let go) */
     if (!old_mode && new_mode) {
         for (i = 0; i < NVOICE; i++) {
             voice_t *v = &trk[t].v[i];
@@ -64,6 +65,7 @@ static void arp_live_note(KAudio *a, int t, int note, int vel)
         KArpKey *k = &a->arp_live[t][i];
         if (k->vel && k->note == note) {  /* retrigger refreshes velocity, not order */
             k->vel = (uint8_t)vel;
+            k->up = 0;
             return;
         }
         if (!k->vel && free_slot == K_ARP_LIVE_MAX) free_slot = i;
@@ -74,6 +76,21 @@ static void arp_live_note(KAudio *a, int t, int note, int vel)
     a->arp_live[t][free_slot].note = (uint8_t)note;
     a->arp_live[t][free_slot].vel = (uint8_t)vel;
     a->arp_live[t][free_slot].order = ++a->arp_order;
+    a->arp_live[t][free_slot].up = 0;
+}
+/* ARP's Hold: is a key of the track still down (not only kept)? */
+static int arp_any_down(const KAudio *a, int t)
+{
+    unsigned i;
+    for (i = 0; i < K_ARP_LIVE_MAX; i++) if (a->arp_live[t][i].vel && !a->arp_live[t][i].up) return 1;
+    return 0;
+}
+/* the keys Hold kept, let go (Hold turned off, the arp off, the transport stopped); the arp stops when nothing is left */
+static void arp_hold_drop(KAudio *a, int t)
+{
+    unsigned i;
+    for (i = 0; i < K_ARP_LIVE_MAX; i++) if (a->arp_live[t][i].up) a->arp_live[t][i].vel = a->arp_live[t][i].up = 0;
+    if (!arp_has(a, t)) { arp_release(a, t); a->arp_next_q16[t] = 0; }
 }
 static void arp_live_off(KAudio *a, int t, int note)
 {

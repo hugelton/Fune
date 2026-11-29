@@ -24,20 +24,72 @@
            right: env(safe-area-inset-right); bottom: env(safe-area-inset-bottom);
            display: flex; align-items: center; justify-content: center; }
   #screen { display: block; touch-action: none; }   /* (its size: fit(), the proportions kept) */
+  /* the rail in the header's empty middle, the header's own size (--u: a unit in CSS pixels; --hh: the header's height in units, 24 or 32):
+     Glo and Seq and Home are held by a finger; then the file, MIDI and sound marks */
+  #rail { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + var(--u) * (var(--hh) - var(--bh)) / 2); transform: translateX(-50%); display: flex; gap: calc(var(--u) * 3); z-index: 5; }
+  #rail.desk { left: calc(env(safe-area-inset-left) + var(--u) * 84); transform: none; }   /* (a desktop's header has the tempo in its middle: the rail sits after the preset's name) */
+  #rail button { all: unset; box-sizing: border-box; min-width: calc(var(--u) * 30); height: calc(var(--u) * var(--bh)); padding: 0 calc(var(--u) * 6); border-radius: calc(var(--u) * 5);
+                 background: #1b1c1f; color: #c2c6cc; font-family: -apple-system, system-ui, sans-serif; font-weight: 500; font-size: calc(var(--u) * 12); line-height: calc(var(--u) * var(--bh)); text-align: center; touch-action: none; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+  #rail.desk button { min-width: calc(var(--u) * 26); padding: 0 calc(var(--u) * 4); }   /* (a little narrower: Live too before the tempo) */
+  #rail button.on { background: #e8e9eb; color: #0b0b0c; }
+  @media (hover: hover) and (pointer: fine) {   /* a mouse over a button: a little lighter (D9) */
+    #rail button:hover:not(.on):not(.lit) { background: #26282c; color: #e8e9eb; }
+    #filemenu button:hover { background: #3a3c42; }
+  }
+  #rail button.dim { color: #5a5d63; }
+  #rail button.spin svg { animation: spin 0.9s linear infinite; }
+  #rail button.lost { color: #e5484d; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #rail button.pulse { animation: pulse 1.4s ease-in-out infinite; }
+  #rail button[hidden] { display: none; }
+  @keyframes pulse { 50% { background: #3a3c42; } }
+  #rail svg { width: calc(var(--u) * 14); height: calc(var(--u) * 14); fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  /* the page tabs (a desktop, a tablet): the current page's lit in the track's colour */
+  #rail button.tab { min-width: calc(var(--u) * 26); padding: 0 calc(var(--u) * 5); }
+  #rail button.tab.lit { background: var(--hue); color: #0b0b0c; }
+  #filemenu { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + var(--u) * (var(--hh) + 4)); transform: translateX(-50%); display: none; gap: 6px; z-index: 6; }
+  #filemenu.open { display: flex; }
+  #filemenu button { all: unset; box-sizing: border-box; height: 36px; padding: 0 14px; border-radius: 8px; background: #2a2b30; color: #e8e9eb; font: 600 14px/36px -apple-system, system-ui, sans-serif; cursor: pointer; }
+  /* a name written in place (D2: a double click on the preset's or the song's name, the right click's Name): over the name, its size */
+  #rename { position: fixed; display: none; z-index: 9; box-sizing: border-box; margin: 0; padding: 0 4px; border: 1px solid #e8e9eb; border-radius: 4px;
+            background: #0b0b0c; color: #e8e9eb; font: 500 14px/1 -apple-system, system-ui, sans-serif; text-transform: uppercase; outline: none;
+            -webkit-user-select: text; user-select: text; }
+  #tip { position: fixed; display: none; z-index: 8; padding: 4px 8px; border-radius: 5px; background: #e8e9eb; color: #0b0b0c; font: 500 12px/1.3 -apple-system, system-ui, sans-serif; white-space: nowrap; pointer-events: none; }
+  #toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); padding: 8px 14px; border-radius: 8px; background: #2a2b30; color: #e8e9eb;
+           font: 600 14px/1.3 -apple-system, system-ui, sans-serif; display: none; z-index: 7; }
   #msg { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; padding: 24px;
          color: #c2c6cc; font: 15px/1.5 -apple-system, system-ui, sans-serif; text-align: center; }
 </style>
 </head>
 <body>
 <div id="stage"><canvas id="screen"></canvas></div>
+<div id="rail">
+  <button id="b-glo" aria-label="Scenes (hold)">Glo</button>
+  <button id="b-live" aria-label="Live FX">Live</button>
+  <button id="b-seq" aria-label="Tap tempo (hold, tap play)">Seq</button>
+  <button id="b-home" aria-label="Home (hold)">Home</button>
+  <button id="b-file" aria-label="Files"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+  <button id="b-link" aria-label="Link to an FM-1" hidden><svg viewBox="0 0 24 24"><circle cx="8.5" cy="12" r="5"/><circle cx="15.5" cy="12" r="5"/></svg></button>
+  <button id="b-midi" aria-label="MIDI" hidden><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="8" cy="12" r=".6"/><circle cx="16" cy="12" r=".6"/><circle cx="12" cy="8" r=".6"/><circle cx="9.5" cy="15.5" r=".6"/><circle cx="14.5" cy="15.5" r=".6"/></svg></button>
+  <button id="b-snd" aria-label="Audio" class="dim pulse"><svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path id="snd-x" d="M17 9l5 6M22 9l-5 6"/></svg></button>
+</div>
+<div id="filemenu"><button id="f-out">Export</button><button id="f-in">Import</button></div>
+<input id="f-pick" type="file" style="display:none">
+<div id="toast"></div>
+<div id="tip"></div>
+<input id="rename" maxlength="10" spellcheck="false" autocomplete="off" aria-label="Name">
 <div id="msg"></div>
 <script src="dist/kreisel_audio.js"></script>
 <script src="dist/kreisel.js"></script>
+<script type="module" src="fm1_plugins_sheet.js"></script>
+<script type="module" src="fune_library.js"></script>
 <script>
 "use strict";
 const cv = document.getElementById('screen'), ctx = cv.getContext('2d'), msg = document.getElementById('msg');
 const store = { get(k, d) { try { const v = localStorage.getItem('fune.' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
-                set(k, v) { try { localStorage.setItem('fune.' + k, JSON.stringify(v)); } catch (e) {} } };
+                set(k, v) { try { localStorage.setItem('fune.' + k, JSON.stringify(v)); return true; } catch (e) { return false; } } };
+const toastEl = document.getElementById('toast'); let toastT = 0;
+const toast = t => { toastEl.textContent = t; toastEl.style.display = 'block'; clearTimeout(toastT); toastT = setTimeout(() => toastEl.style.display = 'none', 2600); };
 const fail = t => { msg.style.display = 'flex'; msg.textContent = t; };
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
@@ -47,16 +99,18 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.ser
   fn('init_touch', 'number', ['number', 'number', 'number']); fn('resize_touch', 'number', ['number', 'number', 'number']);
   fn('touch', null, ['number', 'number', 'number', 'number']); fn('wheel', null, ['number', 'number', 'number', 'number']);
   fn('frame', 'number', ['number']); fn('rgba', 'number', []); fn('canvas_w', 'number', []); fn('canvas_h', 'number', []);
+  fn('live', 'number', ['number']); fn('live_scope_ptr', 'number', []); fn('live_scope_size', 'number', []);   // (Live FX's page)
   fn('app_ptr', 'number', []); fn('app_size', 'number', []); fn('take_note', 'number', []); fn('playhead', null, ['number']);
   fn('store_slot', 'number', ['number', 'number']); fn('store_cap', 'number', []); fn('store_put', null, ['number', 'number', 'number']);
-  fn('store_start', 'number', ['number']); fn('demo', 'number', []);
+  fn('store_start', 'number', ['number']);
   const now = () => Math.floor(performance.now()) >>> 0;
 
   /* ---- the screen: one fixed size in units, 640 x 480 (the page 640 x 360 as the desktop's, the surface 120 under it), scaled
-   * to the window with its proportions kept and centred (few resolutions, every layout seen as made). Pixels
+   * to the window with its proportions kept and centred. Pixels
    * a unit (s): whole, enough for the scale and the device's pixel ratio; the browser scales the rest ---- */
   const UW = 640, UH = 520;   // (at least 640 across, 520 high: the page 360 high, the surface 160 under it: fitted to the height, contain)
   const DESK = window.matchMedia('(pointer: fine)').matches;   // (a mouse: a desktop browser)
+  document.getElementById('rail').classList.toggle('desk', DESK);
   let U = { w: 0, h: 0, s: 1 };
   function measure() {
     const st = document.getElementById('stage').getBoundingClientRect(), W = st.width, H = st.height, dpr = window.devicePixelRatio || 1;
@@ -65,7 +119,11 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.ser
     const s = Math.max(1, Math.min(4, Math.ceil(dpr * k - 0.05)));
     return { w, h: UH, s, cssW: Math.floor(w * k), cssH: Math.floor(UH * k) };
   }
-  function place(m) { cv.style.width = m.cssW + 'px'; cv.style.height = m.cssH + 'px'; }
+  function place(m) {
+    cv.style.width = m.cssW + 'px'; cv.style.height = m.cssH + 'px';
+    const k = m.cssH / UH, r = document.documentElement.style;   // (the rail rides the header: its own height)
+    r.setProperty('--u', k + 'px'); r.setProperty('--hh', DESK ? 32 : 24); r.setProperty('--bh', DESK ? 28 : 21);
+  }
   function fit(first) {
     const m = measure();
     place(m);
@@ -85,7 +143,7 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.ser
     img.data.set(M.HEAPU8.subarray(p, p + n));
     ctx.putImageData(img, 0, 0);
   }
-  function loop() { audioPump(); if (dirty || busy) { dirty = false; draw(); } requestAnimationFrame(loop); }
+  function loop() { audioPump(); if (window.funeLinked) seqPoll(); if (dirty || busy) { dirty = false; draw(); if (tabLit) tabLit(); liveSync(); renameOpen(); } requestAnimationFrame(loop); }
 
   /* ---- every finger (or a mouse) on the screen, in units: the surface keeps what each holds (draw_surface.c) ---- */
   fn('finger', null, ['number', 'number', 'number', 'number', 'number']);
@@ -95,7 +153,7 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.ser
    * default, a right click for what is under the pointer, the wheel, the keyboard (kw_key: a pad's keys, Space, T, Cmd+C V Z S,
    * the computer's keys as a keyboard z s x d c ..) */
   fn('desktop', null, ['number']); fn('hover', null, ['number', 'number', 'number']); fn('click', 'number', ['number', 'number', 'number', 'number']);
-  fn('right', null, ['number', 'number', 'number']); fn('key', 'number', ['number', 'number', 'number', 'number', 'number']);
+  fn('right', null, ['number', 'number', 'number']); fn('key', 'number', ['number', 'number', 'number', 'number', 'number']); fn('fine', null, ['number']);
   const PAGE_H = 360;   // (the page's height in units: the mouse's own ways are for the page, not the surface)
   const held = new Set();   // (pointers taken by a click here: their drag and release go nowhere)
   cv.addEventListener('pointerdown', e => {
@@ -104,13 +162,14 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.ser
     if (e.pointerType === 'mouse' && e.button === 2) { if (y < PAGE_H) { f.right(x, y, now()); dirty = true; } return; }
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     cv.setPointerCapture(e.pointerId);
+    if (DESK && e.pointerType === 'mouse') f.fine(e.shiftKey ? 1 : 0);   // (Shift: a drag turns finely)
     if (DESK && e.pointerType === 'mouse' && y < PAGE_H && f.click(x, y, e.altKey ? 1 : 0, now())) { held.add(e.pointerId); dirty = true; return; }
     fingers.add(e.pointerId);
     f.finger(e.pointerId, 0, x, y, now()); dirty = true; audioPump();
   });
   cv.addEventListener('pointermove', e => {
     const [x, y] = at(e);
-    if (DESK && e.pointerType === 'mouse') { f.hover(y < PAGE_H ? x : -1, y < PAGE_H ? y : -1, e.buttons & 1); dirty = true; }
+    if (DESK && e.pointerType === 'mouse') { f.fine(e.shiftKey ? 1 : 0); f.hover(y < PAGE_H ? x : -1, y < PAGE_H ? y : -1, e.buttons & 1); dirty = true; }
     if (!fingers.has(e.pointerId)) return;
     f.finger(e.pointerId, 1, x, y, now()); dirty = true; audioPump();
   });
@@ -124,76 +183,379 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.ser
   cv.addEventListener('pointerleave', e => { if (DESK && e.pointerType === 'mouse') { f.hover(-1, -1, 0); dirty = true; } });
   cv.addEventListener('wheel', e => {   // the value under the pointer turns (up: more)
     e.preventDefault();
-    const [x, y] = at(e);
-    if (y < PAGE_H && e.deltaY) { f.wheel(x, y, e.deltaY < 0 ? 1 : -1, now()); dirty = true; audioPump(); }
+    const [x, y] = at(e), dy = e.deltaY || (e.shiftKey ? e.deltaX : 0);   // (Shift: the browser may turn the wheel sideways)
+    if (DESK) f.fine(e.shiftKey ? 1 : 0);   // (Shift: finely, four notches a step)
+    if (y < PAGE_H && dy) { f.wheel(x, y, dy < 0 ? 1 : -1, now()); dirty = true; audioPump(); }
   }, { passive: false });
   addEventListener('contextmenu', e => e.preventDefault());
+  /* tooltips: a mouse (a fine pointer only) at rest on a control for half a second: its name (the words are the core's: pagedefs.c) */
+  if (DESK) {
+    fn('tip', 'string', ['number', 'number']); fn('tip_named', 'string', ['string']);
+    const tipEl = document.getElementById('tip'); let tipT = 0;
+    const tipHide = () => { clearTimeout(tipT); tipEl.style.display = 'none'; };
+    const tipShow = (text, x, y) => { if (!text) return; tipEl.textContent = text; tipEl.style.display = 'block'; const w = tipEl.offsetWidth; tipEl.style.left = Math.max(4, Math.min(innerWidth - w - 4, x + 12)) + 'px'; tipEl.style.top = (y + 22 > innerHeight - 24 ? y - 28 : y + 22) + 'px'; };
+    cv.addEventListener('pointermove', e => { if (e.pointerType !== 'mouse') return; tipHide(); if (e.buttons) return; const [x, y] = at(e); tipT = setTimeout(() => tipShow(f.tip(x, y), e.clientX, e.clientY), 500); });
+    cv.addEventListener('pointerleave', tipHide); cv.addEventListener('pointerdown', tipHide); cv.addEventListener('wheel', tipHide, { passive: true }); addEventListener('keydown', tipHide);
+    for (const [id, key] of [['b-glo', 'glo'], ['b-seq', 'seq'], ['b-home', 'home'], ['b-file', 'file'], ['b-midi', 'midi'], ['b-link', 'link'], ['b-snd', 'audio']]) {
+      const el = document.getElementById(id);
+      el.addEventListener('pointerenter', e => { if (e.pointerType !== 'mouse') return; clearTimeout(tipT); tipT = setTimeout(() => { const r = el.getBoundingClientRect(); tipShow(f.tip_named(key), r.left, r.bottom - 14); }, 500); });
+      el.addEventListener('pointerleave', tipHide); el.addEventListener('pointerdown', tipHide);
+    }
+  }
   const KEYS = { ArrowUp: 1000, ArrowDown: 1001, ArrowLeft: 1002, ArrowRight: 1003, Enter: 1004, Escape: 1005, Tab: 1006, ' ': 1007,
-                 Delete: 1008, Backspace: 1008, PageUp: 1009, PageDown: 1010, '+': 1011, '=': 1011, '-': 1012 };
+                 Delete: 1008, Backspace: 1008, PageUp: 1009, PageDown: 1010, '+': 1011, '=': 1011, '-': 1012, ContextMenu: 1013 };
   const code = e => KEYS[e.key] || (e.key.length === 1 ? e.key.toLowerCase().charCodeAt(0) : 0);
   const mods = e => (e.metaKey || e.ctrlKey ? 1 : 0) | (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0);
   if (DESK) {
     addEventListener('keydown', e => {
+      if (e.target === renEl) return;
       audioWake();
+      if (e.key === 'Shift') f.fine(1);
+      if (e.key === 'Escape' && menu.classList.contains('open')) { menu.classList.remove('open'); e.preventDefault(); return; }   // (Esc: the file menu first)
       const k = code(e);
       if (k && f.key(k, 1, e.repeat ? 1 : 0, mods(e), now())) { e.preventDefault(); dirty = true; audioPump(); }
     });
     addEventListener('keyup', e => {
+      if (e.key === 'Shift') f.fine(0);
       const k = code(e);
       if (k && f.key(k, 0, 0, mods(e), now())) { e.preventDefault(); dirty = true; audioPump(); }
     });
   }
 
-  /* ---- the sound : the KApp's bytes and the live notes to the worklet; it answers the playhead ---- */
+  /* ---- a name written in place (D2): the core asks (kw_rename_take: what, where), the page puts an input over it; Enter or a click
+   * elsewhere keeps it (the core's K_ACT_NAME, a letter at a time: the Link carries it), Esc lets it go ---- */
+  fn('rename_take', 'number', []); fn('rename_box', 'number', ['number']); fn('rename_text', 'string', []); fn('rename_set', null, ['string', 'number']);
+  const renEl = document.getElementById('rename');
+  let renOn = false;
+  function renameOpen() {
+    if (renOn || !f.rename_take()) return;
+    const r = cv.getBoundingClientRect(), sx = r.width / U.w, sy = r.height / U.h;
+    const bx = f.rename_box(0), by = f.rename_box(1), bw = f.rename_box(2), bh = f.rename_box(3);
+    Object.assign(renEl.style, { left: (r.left + bx * sx) + 'px', top: (r.top + by * sy) + 'px', width: Math.max(140, bw * sx) + 'px', height: (bh * sy) + 'px',
+                                 fontSize: Math.max(11, Math.min(16, Math.round(bh * sy * 0.45))) + 'px', display: 'block' });
+    renEl.value = f.rename_text(); renOn = true;
+    renEl.focus(); renEl.select();
+  }
+  function renameClose(keep) {
+    if (!renOn) return;
+    renOn = false; renEl.style.display = 'none';
+    f.rename_set(renEl.value.toUpperCase().replace(/[^A-Z0-9 .-]/g, '').slice(0, 10), keep ? 1 : 0);
+    renEl.blur(); dirty = true; audioPump();
+  }
+  renEl.addEventListener('input', () => { const v = renEl.value.toUpperCase().replace(/[^A-Z0-9 .-]/g, ''); if (v !== renEl.value) renEl.value = v; });
+  renEl.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); renameClose(true); } else if (e.key === 'Escape') { e.preventDefault(); renameClose(false); } });
+  renEl.addEventListener('keyup', e => e.stopPropagation());
+  renEl.addEventListener('blur', () => renameClose(true));
+  renEl.addEventListener('pointerdown', e => e.stopPropagation());
+
+  /* ---- the sound (as index.html): the KApp's bytes and the live notes to the worklet; it answers the playhead ---- */
   const au = { ctx: null, node: null, ready: false, last: null };
   window.funeAudio = au; window.fune = { f, M, U: () => U, draw: () => draw() };   // (for a look from the console)
   function audioPump() {
     const notes = [];
     for (let n; (n = f.take_note()) >= 0;) notes.push([n >> 16, (n >> 8) & 255, n & 255]);
+    if (window.funeLinked) return;   // (linked: the FM-1 plays the keys; the core sent them as they were played: k_link_emit, and this queue is only drained)
     if (!au.ready) return;
     const cur = new Uint8Array(M.HEAPU8.buffer, f.app_ptr(), f.app_size());
     let same = au.last !== null;
-    if (same) for (let i = 0; i < cur.length; i++) if (cur[i] !== au.last[i]) { same = false; break; }
+    const so = f.live_scope_ptr() - f.app_ptr(), se = so + f.live_scope_size();   // (the Live page's picture of the sound: not news for the sound)
+    if (same) for (let i = 0; i < cur.length; i++) if (cur[i] !== au.last[i] && (i < so || i >= se)) { same = false; break; }
     if (same && !notes.length) return;
     const m = {}, tr = [];
     if (!same) { au.last = cur.slice(); m.app = au.last.buffer.slice(0); tr.push(m.app); }
     if (notes.length) m.notes = notes;
     au.node.port.postMessage(m, tr);
   }
+  const bSnd = document.getElementById('b-snd');
+  function sndMark() {   // (a mark, no sentence: the speaker crossed and pulsing until the sound runs)
+    const on = !!au.ctx && au.ctx.state === 'running' && au.ready;
+    bSnd.classList.toggle('dim', !on); bSnd.classList.toggle('pulse', !on);
+    document.getElementById('snd-x').style.display = on ? 'none' : '';
+  }
   async function audioStart() {
     if (au.ctx || !window.AudioContext || !window.KREISEL_AUDIO_WASM || !window.AudioWorkletNode) return;
     try {
-      au.ctx = new AudioContext({ latencyHint: 'interactive' });
+      try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}   // (iOS: sound with the ringer switch on silent)
+      au.ctx = new AudioContext({ latencyHint: 'interactive' });   // (no sampleRate asked: the device's own, the worklet reads it)
+      au.ctx.onstatechange = () => { sndMark(); if (au.ctx.state !== 'running' && !document.hidden) au.ctx.resume().catch(() => {}); };
       const url = URL.createObjectURL(new Blob([window.KREISEL_WORKLET], { type: 'text/javascript' }));
       await au.ctx.audioWorklet.addModule(url); URL.revokeObjectURL(url);
       au.node = new AudioWorkletNode(au.ctx, 'kreisel', { numberOfInputs: 0, outputChannelCount: [2] });
       au.node.port.onmessage = ({ data }) => {
-        if (data.ready) { au.ready = true; au.last = null; audioPump(); }
+        if (data.ready) { au.ready = true; au.last = null; audioPump(); sndMark(); }
         else if (data.error) console.warn('fune audio:', data.error);
         else if ('step' in data && data.step >= 0) { f.playhead(data.step); dirty = true; }
+        else if (data.live) { const b = new Uint8Array(data.live); if (b.length === f.live_scope_size()) { new Uint8Array(M.HEAPU8.buffer, f.live_scope_ptr(), b.length).set(b); dirty = true; } }
       };
       au.node.connect(au.ctx.destination);
       const b = atob(window.KREISEL_AUDIO_WASM), w = new Uint8Array(b.length);
       for (let i = 0; i < b.length; i++) w[i] = b.charCodeAt(i);
       au.node.port.postMessage({ wasm: w.buffer }, [w.buffer]);
       await au.ctx.resume();
-    } catch (e) { console.warn('fune audio unavailable:', e); }
+    } catch (e) { console.warn('fune audio unavailable:', e); au.ctx = null; }
+    sndMark();
   }
-  function audioWake() { if (!au.ctx) audioStart(); else if (au.ctx.state !== 'running') au.ctx.resume(); }   // (a browser starts sound on a touch only)
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && au.ctx) au.ctx.resume(); dirty = true; });
+  // a browser starts sound on a gesture only: down, up and click all try (iOS counts the end of a touch, not its start)
+  function audioWake() { if (window.funeLinked) return; if (!au.ctx) audioStart(); else if (au.ctx.state !== 'running') au.ctx.resume().then(sndMark, () => {}); }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && au.ctx && au.ctx.state !== 'running') au.ctx.resume().catch(() => {}); dirty = true; });
+  addEventListener('pointerup', audioWake, true); addEventListener('click', audioWake, true);
+  bSnd.addEventListener('click', audioWake); sndMark();
+  try { if (navigator.storage && navigator.storage.persist) addEventListener('pointerup', () => navigator.storage.persist().catch(() => {}), { once: true }); } catch (e) {}   // (the browser may not clear the songs when short of room)
 
-  /* ---- start: the screen, SAVE's slots kept in this browser, the song saved last or (nothing saved yet) the demo ---- */
+  /* ---- the rail: Glo and Seq are held by a finger (another finger plays or taps Play meanwhile), as the FM-1's page buttons ---- */
+  fn('hold', null, ['number', 'number', 'number']); fn('group_id', 'number', ['number']);
+  /* Live: the Live FX page (its pad and buttons on the canvas), up or down */
+  const liveSync = () => document.getElementById('b-live').classList.toggle('on', !!f.live(-1));   // (Esc closes it in the core: the button follows)
+  { const b = document.getElementById('b-live');
+    b.addEventListener('click', () => { audioWake(); b.classList.toggle('on', !!f.live(f.live(-1) ? 0 : 1)); dirty = true; audioPump(); }); }
+  const holds = [['b-glo', 1], ['b-seq', 0], ['b-home', -1]];
+  /* the page tabs Home Seq Sound Edit Env LFO FX Glo in the rail (a desktop, a tablet; a phone keeps Glo Seq Home and the list), each held
+   * as the FM-1's page button (a press opens its page, again the next of its family), the current page's lit in the track's colour */
+  const PHONE = Math.min(innerWidth, innerHeight) < 600;
+  let tabLit = null;
+  if (!PHONE) {
+    fn('page', 'number', []); fn('track_hue', 'number', []);
+    const rail = document.getElementById('rail'), before = document.getElementById('b-file');
+    rail.classList.add('desk');   // (after the preset's name on a tablet too: the tempo is at the right)
+    const TABS = [['b-home', 'Home', -1], ['b-seq', 'Seq', 0], ['t-sound', 'Sound', 2], ['t-edit', 'Edit', 5], ['t-env', 'Env', 3], ['t-lfo', 'LFO', 6], ['t-fx', 'FX', 4], ['b-glo', 'Glo', 1]];
+    for (const [id, word, g] of TABS) {
+      let b = document.getElementById(id);
+      if (!b) { b = document.createElement('button'); b.id = id; b.textContent = word; b.setAttribute('aria-label', word); holds.push([id, g]); }
+      b.classList.add('tab'); rail.insertBefore(b, before);
+    }
+    const TAB_OF = { 0: 'b-home', 10: 'b-home', 17: 'b-home', 1: 'b-seq', 2: 'b-seq', 3: 'b-seq', 5: 't-sound', 18: 't-edit', 6: 't-env', 7: 't-env', 8: 't-env', 13: 't-lfo', 9: 't-fx', 4: 'b-glo', 11: 'b-glo', 12: 'b-glo' };
+    let lastId = '', lastHue = -1;
+    tabLit = () => {   // (after each frame: the current page's tab in the track's colour)
+      const id = TAB_OF[f.page()] || '', hue = f.track_hue() >>> 0;
+      if (id === lastId && hue === lastHue) return;
+      lastId = id; lastHue = hue;
+      document.documentElement.style.setProperty('--hue', '#' + hue.toString(16).padStart(6, '0'));
+      for (const [tid] of TABS) document.getElementById(tid).classList.toggle('lit', tid === id);
+    };
+  }
+  holds.forEach(([id, g]) => {
+    const b = document.getElementById(id), grp = g < 0 ? -1 : f.group_id(g);
+    b.addEventListener('pointerdown', e => { e.preventDefault(); audioWake(); b.setPointerCapture(e.pointerId); b.classList.add('on'); f.hold(grp, 1, now()); dirty = true; });
+    const rel = e => { if (!b.classList.contains('on')) return; b.classList.remove('on'); f.hold(grp, 0, now()); dirty = true; audioPump(); };
+    b.addEventListener('pointerup', rel); b.addEventListener('pointercancel', rel); b.addEventListener('lostpointercapture', rel);
+    b.addEventListener('contextmenu', e => e.preventDefault());
+  });
+
+  /* ---- files: a .fune is the bytes a slot keeps (the desktop's), a song or a preset ---- */
+  fn('xbuf', 'number', []); fn('xcap', 'number', []); fn('export', 'number', []); fn('import', 'number', ['number']); fn('file_name', 'number', []);
+  const menu = document.getElementById('filemenu'), pick = document.getElementById('f-pick');
+  document.getElementById('b-file').addEventListener('click', () => menu.classList.toggle('open'));
+  document.addEventListener('pointerdown', e => { if (!e.target.closest('#filemenu, #b-file')) menu.classList.remove('open'); }, true);
+  function exportSong() {
+    menu.classList.remove('open');
+    const n = f.export();
+    if (n <= 0) { toast('Nothing to save'); return; }
+    const bytes = M.HEAPU8.slice(f.xbuf(), f.xbuf() + n);
+    const name = (M.UTF8ToString(f.file_name()).trim().replace(/[^A-Za-z0-9 _.-]/g, '') || 'song') + '.fune';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' })); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast('Saved ' + name);
+  }
+  fn('import_at', 'number', ['number', 'number', 'number']);
+  async function importFile(file, at) {   // at: where it was dropped, in units (D10: a preset on a track goes into that track)
+    menu.classList.remove('open');
+    try {
+      const u = new Uint8Array(await file.arrayBuffer());
+      if (!u.length || u.length > f.xcap()) { toast('Not a Fune file'); return; }
+      M.HEAPU8.set(u, f.xbuf());
+      const t = f.import_at(u.length, at ? at[0] : -1, at ? at[1] : -1), rc = t <= -100 ? t + 100 : 0;
+      dirty = true; audioPump();
+      toast(rc === 0 ? (t >= 0 ? (file.name.replace(/\.fune$/i, '') + ' on track ' + (t + 1)) : 'Opened ' + (M.UTF8ToString(f.file_name()) || file.name)) : rc === -3 ? 'Made by a newer Fune' : 'Not a Fune file');
+    } catch (e) { toast('Could not read it'); }
+  }
+  window.funeFile = { exportSong, importFile };
+  document.getElementById('f-out').addEventListener('click', exportSong);
+  document.getElementById('f-in').addEventListener('click', () => pick.click());
+  pick.addEventListener('change', () => { if (pick.files[0]) importFile(pick.files[0]); pick.value = ''; });
+  const dropAt = e => { const [x, y] = at(e); return y >= 0 && y < PAGE_H && x >= 0 && x < U.w ? [x, y] : null; };
+  addEventListener('dragover', e => { e.preventDefault(); if (DESK) { const p = dropAt(e); f.hover(p ? p[0] : -1, p ? p[1] : -1, 0); dirty = true; } });   // (the track it would go to lit)
+  addEventListener('dragleave', () => { if (DESK) { f.hover(-1, -1, 0); dirty = true; } });
+  addEventListener('drop', e => { e.preventDefault(); if (DESK) f.hover(-1, -1, 0); const fl = e.dataTransfer && e.dataTransfer.files[0]; if (fl) importFile(fl, dropAt(e)); });
+  if ('launchQueue' in window) launchQueue.setConsumer(async lp => { for (const h of lp.files || []) importFile(await h.getFile()); });   // (an installed app opened on a .fune)
+
+  /* ---- Web MIDI in (Chrome, Edge, Android; not iPhone or iPad): notes and the clock, as a computer's port (kreisel_io.c) ---- */
+  fn('midi_buf', 'number', []); fn('midi', null, ['number', 'number']);
+  const bMidi = document.getElementById('b-midi'); let midiOk = null;
+  function midiMark() { let n = 0; if (midiOk) midiOk.inputs.forEach(i => { if (i.state === 'connected') n++; }); bMidi.classList.toggle('dim', !n); bMidi.classList.toggle('on', n > 0); bMidi.title = n + ' in'; }
+  function midiMsg(e) {
+    const d = e.data; if (!d || !d.length || d[0] === 0xF0 || d.length > 64) return;   // (SysEx: none)
+    M.HEAPU8.set(d, f.midi_buf()); f.midi(d.length, now()); dirty = true; audioPump();
+  }
+  async function midiStart() {
+    if (midiOk || !navigator.requestMIDIAccess) return;
+    try {
+      midiOk = await navigator.requestMIDIAccess({ sysex: false });
+      const hook = () => { midiOk.inputs.forEach(i => { i.onmidimessage = midiMsg; }); midiMark(); };
+      midiOk.onstatechange = hook; hook();
+    } catch (e) { midiOk = null; toast('MIDI is not allowed here'); }
+  }
+  if (navigator.requestMIDIAccess) {
+    bMidi.hidden = false; bMidi.classList.add('dim'); bMidi.addEventListener('click', () => { audioWake(); midiStart(); });
+    try { navigator.permissions.query({ name: 'midi' }).then(r => { if (r.state === 'granted') midiStart(); }).catch(() => {}); } catch (e) {}
+  }
+  window.funeMidi = { msg: d => midiMsg({ data: d }) };   // (for the tests: a message as the browser delivers it)
+
+  /* ---- the Link: this screen and an FM-1's console (Web Serial: Chrome, Edge) hold one song; actions go both ways (kreisel_link.h). The
+   * FM-1 gives the sound, so this one is silent while linked ---- */
+  fn('link_on', null, ['number']); fn('link_apply', null, ['number', 'number', 'number', 'number', 'number', 'number']); fn('link_crc', 'number', []);
+  fn('link_proto', 'number', []); fn('link_acts', 'number', []); fn('link_format', 'number', []); fn('link_tracks', 'number', []);
+  fn('link_songload', 'number', ['number']); fn('link_beat', null, ['number', 'number', 'number']);
+  fn('link_show', null, ['number', 'number', 'number', 'number']); fn('link_show_clear', null, []);
+  fn('seq_buf', 'number', []); fn('seq_export', 'number', ['number']); fn('seq_hash', 'number', ['number']);
+  const bLink = document.getElementById('b-link');
+  const L = { port: null, w: null, r: null, buf: '', ask: null, state: 'off', bad: 0, syncing: false };
+  const crc32 = (b) => { let c = -1; for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xEDB88320 : c >>> 1; } return (c ^ -1) >>> 0; };
+  function linkMark(st) { L.state = st; window.funeLinked = st === 'on'; bLink.classList.toggle('dim', st === 'off'); bLink.classList.toggle('on', st === 'on'); bLink.classList.toggle('spin', st === 'sync'); bLink.classList.toggle('lost', st === 'lost'); }
+  // each command has exactly one reply line, in order: a queue says whose it is (an act's ok is nobody's; the stream's a, b, c lines are not replies)
+  L.q = []; L.seq = { hash: [], dirty: new Set(), busy: false, last: 0, timer: 0 }; L.lock = Promise.resolve();
+  const exclusive = (fnc) => { const r = L.lock.then(fnc, fnc); L.lock = r.catch(() => {}); return r; };   // (the console's one transfer buffer: one exchange at a time)
+  const linkSend = (line, entry = null) => { if (L.w) { L.q.push(entry); L.w.write(new TextEncoder().encode(line + '\r')).catch(() => {}); } };
+  function linkAsk(cmd, timeout = 2000, more = null) {   // more(first line): how many lines follow it (plugs); the reply is then [lines]
+    return new Promise((ok, no) => {
+      const e = { ok, dead: false, more };
+      e.t = setTimeout(() => { e.dead = true; no(new Error('noreply')); }, timeout);
+      linkSend(cmd, e);
+    });
+  }
+  function linkLine(line) {
+    let m;
+    if ((m = /^a (\d+) (-?\d+) (-?\d+) (\d+) (\d+)$/.exec(line))) { f.link_apply(+m[1], +m[2], +m[3], +m[4], +m[5], now()); dirty = true; if (!L.seq.dirty.size && !L.seq.busy) seqBaseline(); return; }
+    if ((m = /^b (-?\d+) (\d)$/.exec(line))) { f.link_beat(+m[1], +m[2], now()); dirty = true; return; }
+    if ((m = /^c (\d+)$/.exec(line))) { linkCrc(+m[1]); return; }
+    if ((m = /^e (\d+) (-?\d+) (-?\d+) (-?\d+)$/.exec(line))) { f.link_show(+m[1], +m[2], +m[3], +m[4]); dirty = true; return; }   // (played on the FM-1: lit here only)
+    if (L.more) { const x = L.more; x.lines.push(line); if (x.lines.length > x.n) { L.more = null; if (!x.e.dead) { clearTimeout(x.e.t); x.e.ok(x.lines); } } return; }
+    const e = L.q.shift();   // a reply: the first command still unanswered
+    if (e && e.more) { const n = e.more(line); if (n > 0) { L.more = { e, n, lines: [line] }; return; } if (!e.dead) { clearTimeout(e.t); e.ok([line]); } return; }
+    if (e && !e.dead) { clearTimeout(e.t); e.ok(line); }
+  }
+  // The sequencer's data (notes, lanes, conditions, locks, hit timings) has no action of its own for every edit: a track whose data changed here
+  // is sent whole (seqput, songdata, seqload: the FM-1 replaces that track's data and nothing else). What this screen edited wins until the FM-1
+  // has taken it: no CRC repair while a track is waiting or was sent in the last 3 s.
+  const seqHashes = () => [0, 1, 2, 3].slice(0, f.link_tracks()).map(t => f.seq_hash(t));
+  function seqBaseline() { L.seq.hash = seqHashes(); }   // (what the two have in common now: not an edit of ours)
+  function seqPoll() {
+    if (L.state !== 'on' || L.syncing) return;
+    const h = seqHashes();
+    h.forEach((v, t) => { if (v !== L.seq.hash[t]) L.seq.dirty.add(t); });
+    if (L.seq.dirty.size && !L.seq.timer && !L.seq.busy) L.seq.timer = setTimeout(seqSend, 140);   // (the edit settles first: a drag is one send)
+  }
+  async function seqSend() {
+    L.seq.timer = 0;
+    if (L.seq.busy || L.state !== 'on') return;
+    L.seq.busy = true;
+    try {
+      while (L.seq.dirty.size && L.state === 'on') {
+        const t = L.seq.dirty.values().next().value; L.seq.dirty.delete(t);
+        const n = f.seq_export(t);
+        if (n <= 0) { toast('Too much to send for track ' + (t + 1)); L.seq.hash[t] = f.seq_hash(t); continue; }
+        const sent = f.seq_hash(t), bytes = M.HEAPU8.slice(f.seq_buf(), f.seq_buf() + n);
+        await exclusive(async () => {
+          let r = await linkAsk('seqput ' + n); if (!/^ok/.test(r)) throw new Error('seqput');
+          for (let o = 0; o < n; o += 24) { r = await linkAsk('songdata ' + Array.from(bytes.slice(o, o + 24), x => x.toString(16).padStart(2, '0')).join('')); if (!/^ok/.test(r)) throw new Error('songdata'); }
+          r = await linkAsk('seqload ' + (t + 1)); if (!/^ok/.test(r)) throw new Error('seqload ' + r);
+        });
+        L.seq.hash[t] = sent; L.seq.last = performance.now();
+      }
+    } catch (e) { toast('Could not send the sequence'); for (let t = 0; t < 4; t++) L.seq.hash[t] = -2; }   // (the FM-1 did not take it: it is still ours; the next poll sends it again)
+    L.seq.busy = false;
+    if (L.seq.dirty.size) L.seq.timer = setTimeout(seqSend, 140);
+  }
+  function linkCrc(theirs) {   // the song's own CRC, once a second: two different in a row, and this screen takes the FM-1's song again
+    if (L.syncing || L.state !== 'on') return;
+    if (L.seq.dirty.size || L.seq.busy || L.seq.timer || performance.now() - L.seq.last < 3000) { L.bad = 0; return; }   // (our edit first)
+    if ((f.link_crc() & 0xFFFF) === theirs) { L.bad = 0; return; }
+    if (++L.bad >= 2) linkPull().catch(() => {});
+  }
+  function linkPull() { return exclusive(linkPullNow); }
+  async function linkPullNow() {   // the FM-1's song now: songget, then slotdata 64 bytes at a time
+    L.syncing = true; const was = L.state; linkMark('sync');
+    try {
+      const r = await linkAsk('songget'), m = /^ok bytes=(\d+) crc=0x([0-9A-Fa-f]+)/.exec(r);
+      if (!m) throw new Error('songget');
+      const n = +m[1], out = new Uint8Array(n);
+      for (let off = 0; off < n; off += 64) {
+        const d = await linkAsk('slotdata ' + off), h = /^ok (\d+) ([0-9A-Fa-f]+)/.exec(d);
+        if (!h || +h[1] !== off) throw new Error('slotdata');
+        for (let i = 0; i < h[2].length / 2 && off + i < n; i++) out[off + i] = parseInt(h[2].substr(2 * i, 2), 16);
+      }
+      if (crc32(out) !== parseInt(m[2], 16)) throw new Error('crc');
+      if (n > f.xcap()) throw new Error('size');
+      M.HEAPU8.set(out, f.xbuf());
+      if (f.link_songload(n) !== 0) throw new Error('load');
+      L.bad = 0; dirty = true; seqBaseline(); L.seq.dirty.clear(); f.link_show_clear();
+      return true;
+    } finally { L.syncing = false; linkMark(was === 'sync' ? 'on' : was === 'off' ? 'on' : was); }
+  }
+  async function linkStop(lost) {
+    f.link_on(0); f.link_show_clear(); M.linkTx = null; M.linkEv = null; clearInterval(L.ping);
+    try { if (!lost && L.w) await Promise.race([linkAsk('link off', 600), new Promise(r => setTimeout(r, 700))]); } catch (e) {}
+    try { if (L.r) await L.r.cancel(); } catch (e) {}
+    try { if (L.r) L.r.releaseLock(); } catch (e) {}
+    try { if (L.w) L.w.releaseLock(); } catch (e) {}
+    try { if (L.port) await L.port.close(); } catch (e) {}
+    L.port = L.w = L.r = null; L.q = []; L.more = null; L.bad = 0; clearInterval(L.ping); clearTimeout(L.seq.timer); L.seq.timer = 0; L.seq.dirty.clear(); L.seq.busy = false;
+    if (au.ctx && au.ctx.state === 'suspended') au.ctx.resume().catch(() => {});   // (the sound comes back here)
+    if (lost) { linkMark('lost'); setTimeout(() => { if (L.state === 'lost') linkMark('off'); }, 2500); } else linkMark('off');
+    dirty = true;
+  }
+  async function linkStart(port) {
+    try {
+      L.port = port; await port.open({ baudRate: 115200 });
+      if (port.setSignals) await port.setSignals({ dataTerminalReady: true });
+      L.w = port.writable.getWriter(); L.r = port.readable.getReader(); L.buf = '';
+      (async () => {
+        const dec = new TextDecoder();
+        try { for (;;) { const { value, done } = await L.r.read(); if (done) break; L.buf += dec.decode(value, { stream: true }); let i; while ((i = L.buf.indexOf('\n')) >= 0) { const ln = L.buf.slice(0, i).trim(); L.buf = L.buf.slice(i + 1); if (ln) linkLine(ln); } } } catch (e) { /* unplugged */ }
+        if (L.port === port && L.state !== 'off') linkStop(true);   // (the cable out: this screen goes on alone, the sound back)
+      })();
+      await new Promise(r => setTimeout(r, 150)); L.buf = '';
+      linkMark('sync');
+      const info = await linkAsk('link on'), m = /^ok link proto=(\d+) acts=(\d+) format=(\d+) tracks=(\d+)/.exec(info);
+      if (!m || +m[1] !== f.link_proto() || +m[2] !== f.link_acts() || +m[4] !== f.link_tracks()) { await linkStop(false); toast(m ? 'The FM-1 has another version' : 'Not an FM-1 with the link'); return; }
+      try { const n = f.export(); if (n > 0) store.set('backup', b64(M.HEAPU8.slice(f.xbuf(), f.xbuf() + n))); } catch (e) {}   // (this screen's song kept before the FM-1's comes over)
+      await linkPull();
+      M.linkTx = (t, a, b, tr, pg) => linkSend('act ' + t + ' ' + a + ' ' + b + ' ' + tr + ' ' + pg);
+      M.linkEv = (k, a, b, tr) => linkSend('ev ' + k + ' ' + a + ' ' + b + ' ' + tr);   // (a key, a pad: as played; the FM-1 remembers what it turned on)
+      L.ping = setInterval(() => linkSend('ping'), 1000);   // (the FM-1 lets the notes go if it hears nothing for 3 s)
+      f.link_on(1);
+      if (au.ctx && au.ctx.state === 'running') au.ctx.suspend().catch(() => {});   // (the FM-1 gives the sound)
+      linkMark('on');
+      toast(M.UTF8ToString(f.file_name()) || 'FM-1');
+    } catch (e) { await linkStop(false); toast('Could not link'); }
+  }
+  async function linkToggle() {
+    if (L.state !== 'off' && L.state !== 'lost') { await linkStop(false); return; }
+    try {
+      let port = null;
+      const known = await navigator.serial.getPorts();
+      if (known.length === 1) port = known[0];
+      if (!port) port = await navigator.serial.requestPort({});
+      await linkStart(port);
+    } catch (e) { /* the picker closed */ }
+  }
+  addEventListener('pagehide', () => { if (window.funeLinked) linkSend('link off'); });   // (a closed tab: the FM-1 lets the notes go at once; else after 3 s)
+  if (navigator.serial) { bLink.hidden = false; bLink.classList.add('dim'); bLink.addEventListener('click', () => linkToggle()); }
+  window.funeLink = { silence: () => clearInterval(L.ping), start: linkStart, stop: () => linkStop(false), state: () => L.state };   // (for the tests: a port-like object)
+  window.funeLink.io = { ask: (c, t) => linkAsk(c, t), askLines: (c, more, t) => linkAsk(c, t, more), run: exclusive };   // (the Plugins sheet on the Link's port: fm1_plugins_sheet.js)
+
+  /* ---- start: the screen, SAVE's slots kept in this browser, the song saved last or (nothing saved yet) an empty song ---- */
   fit(true);
   const b64 = u => { let s = ''; for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); };
   const unb64 = t => { const s = atob(t), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
-  let any = false;
   [[0, 6], [1, 24]].forEach(([k, n]) => { for (let i = 0; i < n; i++) {
     const t = store.get('slot.' + k + '.' + i, null);
     if (!t) continue;
-    try { const u = unb64(t); if (u.length <= f.store_cap()) { M.HEAPU8.set(u, f.store_slot(k, i)); f.store_put(k, i, u.length); if (k === 0) any = true; } } catch (e) {}
+    try { const u = unb64(t); if (u.length <= f.store_cap()) { M.HEAPU8.set(u, f.store_slot(k, i)); f.store_put(k, i, u.length); } } catch (e) {}
   } });
-  M.kreiselStored = (k, i, bytes, latest) => { if (bytes) store.set('slot.' + k + '.' + i, b64(bytes)); else { try { localStorage.removeItem('fune.slot.' + k + '.' + i); } catch (e) {} } store.set('latest', latest); };
-  if (f.store_start(store.get('latest', -1)) !== 0 && !any) f.demo();
+  M.kreiselStored = (k, i, bytes, latest) => { if (bytes) { if (!store.set('slot.' + k + '.' + i, b64(bytes))) toast('Not kept: this browser is full'); } else { try { localStorage.removeItem('fune.slot.' + k + '.' + i); } catch (e) {} } store.set('latest', latest); };
+  const boot = f.store_start(store.get('latest', -1));   // (nothing saved: the empty song, a first start)
+  if (boot < 0) toast(boot === -3 ? 'Song made by a newer Fune' : 'Song not readable');   // (refused: the empty song; the saved one kept as it is)
   addEventListener('resize', () => fit(false));
   draw(); draw(); loop();   // (the first frame places the focus rectangles)
 }).catch(e => fail('Fune could not start here (' + e.message + ').'));

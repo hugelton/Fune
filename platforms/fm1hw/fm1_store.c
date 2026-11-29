@@ -37,7 +37,6 @@
  * Erasing a song erases the older copy first, then the current one: cut between, the song is still there. Whatever a sector held
  * before (the USR data, a sample pack) is erased when its object is first written. */
 #include <string.h>
-#include "kreisel_demo.h"
 #ifndef KS_LO                                  /* (another board's own place: boards/smk37/smk37_map.h) */
 #define KS_LO 0x000EA000u
 #define KS_HI 0x000FC000u
@@ -76,7 +75,8 @@ enum { KS_BLANK, KS_VALID, KS_DAMAGED, KS_FOREIGN, KS_READERR };   /* what a sec
 static struct { int op, rc, obj, copy; uint32_t seq, len; } ks_last;   /* op: 1 write, 2 read, 3 erase, 4 clear */
 static uint8_t ks_boot_res;                    /* 0 not run, 1 loaded, 2 none saved, 3 skipped: unclean boot, 4 skipped: HOME held,
                                                 * 5 skipped: the last load never finished, 6 refused,
-                                                * 7 skipped: RESTORE LAST OFF, 8 the demo song (kreisel_demo.h) */
+                                                * 7 skipped: RESTORE LAST OFF (8, the demo song, is gone: a first
+                                                * start opens an empty song, 2026-11-22) */
 static struct { int8_t known, copy; uint32_t seq, len; } ks_cur[KS_OBJS];   /* each object's current copy (-1 none), cached */
 static uint32_t ks_pend __attribute__((section(".noinit")));   /* "LOAD" while a boot's song load runs: a crash in it skips the next */
 #define KS_PEND_MAGIC 0x4C4F4144u   /* "LOAD" */
@@ -400,13 +400,10 @@ static void ks_boot(int clean, int home_held)
         ks_boot_res = 3;
     else if (home_held)
         ks_boot_res = 4;
-    else if (KREISEL_DEMO_SONG == 1)
-        ks_boot_res = k_demo_load(&app) == 0 ? 8 : 6;   /* (8: the demo song, while developing: kreisel_demo.h; the slots stay as they were;
-                                                         * before RESTORE LAST, which is about the saved song) */
     else if (app.set_v[K_SET_RESTORE])
         ks_boot_res = 7;                       /* (7: skipped, RESTORE LAST OFF) */
     else if (ks_latest(0) < 0)
-        ks_boot_res = KREISEL_DEMO_SONG == 2 && k_demo_load(&app) == 0 ? 8 : 2;   /* (nothing saved yet: the demo, a first start) */
+        ks_boot_res = 2;                       /* (nothing saved yet, a first start: the empty song k_init made) */
     else {
         ks_pend = KS_PEND_MAGIC;
         ks_boot_res = k_save_boot(&app) == 0 ? 1 : 6;

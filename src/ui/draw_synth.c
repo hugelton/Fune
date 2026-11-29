@@ -65,6 +65,7 @@ static int param_pct(const KParamDesc *d, int v)
 }
 static uint32_t plug_col(int c)
 {
+    if (c & K_COL_RGB_FLAG) return (uint32_t)c & 0xFFFFFFu;   /* (KDraw version 2: a colour of the picture's own) */
     switch (c) {
     case K_COL_BG: return th.bg;
     case K_COL_FAINT: return k_mix(th.bg, th.text, 14);
@@ -139,6 +140,35 @@ static int fx_item_lit(const KApp *a, int item)   /* the knobs (or the cursor's 
     const int vis = k_params_visible(a);
     return item >= 0 && plug_fx_lit && (vis <= 0 || (item >= a->win && item < a->win + vis));
 }
+/* SOUND's engine selector, "<  Name  >" ending at xr (the right of the top line): a K_NODE_SOUND. On a screen with K_LAY_ENGINE_LIST (the web)
+ * its arrows are dim at the ends of the list, where they do nothing, and the name is a button for the list of engines */
+KRect engine_name_r;
+/* a selector's arrow: a solid triangle 6 wide, 10 tall (as the built-in engines' bars), its box at x, y; dir -1 left, +1 right */
+void sel_arrow(int x, int y, int dir, uint32_t col)
+{
+    int q;
+    for (q = 0; q < 10; q++) {
+        int span = 6 - (q < 5 ? 5 - q : q - 4);
+        if (span < 1) span = 1;
+        g_fill(&cv, dir < 0 ? x + 6 - span : x, y + q, span, 1, col);
+    }
+}
+void engine_selector(KApp *a, int xr, int y, const char *name, uint32_t col, int gone)
+{
+    const int nw = g_text_w(GF_S, name), ew = 6 + 8 + nw + 8 + 6, x0 = xr - ew, ty = y + 3, ay = ty + (g_text_h(GF_S) - 10) / 2;
+    const int list = (a->lay & K_LAY_ENGINE_LIST) != 0;
+    const int first = list && a->sound[a->track] <= 0, last = list && a->sound[a->track] >= k_engine_count() - 1;
+    const uint32_t dim = k_mix(th.bg, col, 30);
+    sel_arrow(x0, ay, -1, gone || first ? dim : col);
+    g_text(&cv, x0 + 14, ty, GF_S, name, col);
+    sel_arrow(x0 + 14 + nw + 8, ay, 1, gone || last ? dim : col);
+    if (list) {   /* (the web: the name underlined, a button for the list of engines) */
+        g_fill(&cv, x0 + 14, ty + g_text_h(GF_S) + 1, nw, 1, k_mix(th.bg, col, 45));
+        engine_name_r = (KRect){(int16_t)(x0 + 14 - 3), (int16_t)y, (int16_t)(nw + 6), (int16_t)g_text_h(GF_M)};
+    }
+    k_set_bounds(a, K_NODE_SOUND, 0, (KRect){(int16_t)(xr - 2 - ew), (int16_t)y, (int16_t)(ew + 4), (int16_t)g_text_h(GF_M)});
+}
+
 static void plug_widget(KApp *a, const KWidget *w, KRect cell, int mode)   /* mode 0 SOUND, 1 EDIT, 2 both on SOUND (K_LAY_SYNTH_ALL); plug_fx >= 0: an insert's */
 {
     const int edit = mode == 1, all = mode == 2, fx = plug_fx >= 0;
@@ -195,7 +225,7 @@ static void plug_widget(KApp *a, const KWidget *w, KRect cell, int mode)   /* mo
         const char *unit;
         const int lh = g_text_h(GF_S), big = w->style & K_ST_LARGE ? GF_L : GF_M;
         if (!(w->style & K_ST_NOLABEL)) { g_text_box(&cv, r.x, r.y, r.w, lh + 1, GF_S, lab, hot ? th.text : lit ? th.mid : faint, 0); r.y += lh + 1; r.h -= lh + 1; }
-        if (ri < 0) break;
+        if (ri < 0 || (w->style & K_ST_NOVALUE)) break;   /* (no value: a label over the plugin's own picture of it) */
         ui_item_value(a, rpg, ri, val, sizeof val, &unit);
         snprintf(vu, sizeof vu, "%s%s", val, d->fmt == KF_ENUM ? "" : unit);
         g_text_box(&cv, r.x, r.y, r.w, r.h, g_text_h((GFont)big) <= r.h ? (GFont)big : GF_S, vu, hot ? th.accent : lit ? th.text : faint, 0);
@@ -205,7 +235,10 @@ static void plug_widget(KApp *a, const KWidget *w, KRect cell, int mode)   /* mo
         plug_texts(a, rpg, ri, w, d, lab, r, lit, hot, &top, &bot);
         rad = ((bot - top) < r.w ? (bot - top) : r.w) / 2 - 1;
         if (rad > 20) rad = 20;
-        if (rad >= 5)
+        if (rad >= 5 && (w->style & K_ST_SKIRT))   /* (interface 1.8) an instrument's knob: skirt, cap, pointer; its rim lit with the row */
+            g_knob_skirt(&cv, r.x + r.w / 2, top + (bot - top) / 2, rad, pct, d->min < 0 && d->max > 0,
+                         th.accent, lit);   /* (a big black knob: as large as its cell allows) */
+        else if (rad >= 5)
             flat_knob(r.x + r.w / 2, top + (bot - top) / 2, rad, pct, d->min < 0 && d->max > 0, lit ? th.accent : faint,
                       flat ? th.bg : lit ? k_mix(th.bg, th.text, 26) : k_mix(th.bg, th.text, 12));
         break; }
@@ -288,7 +321,7 @@ static void plug_widget(KApp *a, const KWidget *w, KRect cell, int mode)   /* mo
             if (fx ? fx_item_lit(a, it) : all || (edit ? !on_sound && (k - en->page2) / 4 == row : on_sound && k / 4 == row)) lo = 1;
         }
         memset(&q, 0, sizeof q);
-        q.g.size = sizeof(KDraw); q.g.version = 1; q.g.w = (int16_t)r.w; q.g.h = (int16_t)r.h;
+        q.g.size = sizeof(KDraw); q.g.version = K_DRAW_VERSION; q.g.w = (int16_t)r.w; q.g.h = (int16_t)r.h;
         q.g.screen = (uint8_t)k_screen_kind(cv.w, cv.h); q.g.lit = (uint8_t)lo; q.g.text_h = (int16_t)g_text_h(GF_S);
         q.g.fill = pic_fill; q.g.line = pic_line; q.g.text = pic_text; q.g.text_w = pic_text_w; q.g.scope = pic_scope; q.g.host = &q;
         q.x = r.x; q.y = r.y; q.left = 400;
@@ -309,6 +342,83 @@ void plug_layout(KApp *a, const KLayout *L, KRect area, int mode)
         plug_widget(a, w, (KRect){x0, y0, x1 - x0, y1 - y0}, mode);
     }
 }
+/* A table at its own size (the web, K_LAY_ENGINE_LIST: a plugin's table stretched over the whole page left tiny
+ * knobs alone in huge cells): each cell as large as its widgets need (a knob its label, ring and value close together, a slider,
+ * a picture or a scope a sensible frame), never larger; smaller only where the room is short. The cell's w x h in *cw, *ch. */
+static void plug_natural(const KLayout *L, int *cw, int *ch)
+{
+    int k, w = 16, h = 12;
+    for (k = 0; k < L->n; k++) {
+        const KWidget *x = &L->w[k];
+        int nw = 0, nh = 0;
+        switch (x->kind) {
+        case K_W_KNOB: case K_W_SWITCH: nw = 64; nh = 74; break;
+        case K_W_SLIDER: if (x->h > x->w) { nw = 44; nh = 124; } else { nw = 124; nh = 44; } break;
+        case K_W_VALUE: nw = 60; nh = 36; break;
+        case K_W_LABEL: nw = 40; nh = 20; break;
+        case K_W_ENV: nw = 160; nh = 72; break;
+        case K_W_SCOPE: case K_W_PICTURE: nw = 160; nh = 72; break;
+        default: break;   /* (a kind this host does not know: no room asked) */
+        }
+        if (x->w && (nw + x->w - 1) / x->w > w) w = (nw + x->w - 1) / x->w;
+        if (x->h && (nh + x->h - 1) / x->h > h) h = (nh + x->h - 1) / x->h;
+    }
+    *cw = w; *ch = h;
+}
+/* a table at its own size inside `room` (narrowed to fit), centred in it across, and down too when vc; its section framed around it
+ * when frame (pad px inside). Returns the rectangle it took (the frame's) */
+#define PLUG_PAD 8
+static KRect plug_fit(const KLayout *L, KRect room, int cw, int ch, int vc)
+{
+    int w, h;
+    if (cw * L->cols > room.w - 2 * PLUG_PAD) cw = (room.w - 2 * PLUG_PAD) / L->cols;
+    if (ch * L->rows > room.h - 2 * PLUG_PAD) ch = (room.h - 2 * PLUG_PAD) / L->rows;
+    w = cw * L->cols + 2 * PLUG_PAD; h = ch * L->rows + 2 * PLUG_PAD;
+    return (KRect){(int16_t)(room.x + (room.w - w) / 2), (int16_t)(vc ? room.y + (room.h - h) / 2 : room.y), (int16_t)w, (int16_t)h};
+}
+static void plug_section(KApp *a, const KLayout *L, KRect f, int mode)
+{
+    g_rrect_frame(&cv, f.x, f.y, f.w, f.h, 6, k_mix(SK_PANEL, SK_OUT, 60), k_mix(SK_PANEL, 0x000000, 10));
+    plug_layout(a, L, (KRect){f.x + PLUG_PAD, f.y + PLUG_PAD, f.w - 2 * PLUG_PAD, f.h - 2 * PLUG_PAD}, mode);
+}
+/* an effect's table in its unit (the FX page's rack) on the web: at its own size, centred across, from the top of its room */
+void plug_layout_natural(KApp *a, const KLayout *L, KRect area, int mode)
+{
+    int cw, ch;
+    KRect f;
+    if (!(a->lay & K_LAY_ENGINE_LIST)) { plug_layout(a, L, area, mode); return; }
+    plug_natural(L, &cw, &ch);
+    f = plug_fit(L, (KRect){area.x - PLUG_PAD, area.y - PLUG_PAD, area.w + 2 * PLUG_PAD, area.h + 2 * PLUG_PAD}, cw, ch, 0);
+    plug_layout(a, L, (KRect){f.x + PLUG_PAD, f.y + PLUG_PAD, f.w - 2 * PLUG_PAD, f.h - 2 * PLUG_PAD}, mode);
+}
+/* a big screen's SOUND on the web: SOUND's and EDIT's tables as two sections at their own size, side by side where they fit, else
+ * one over the other (their cells shortened alike when the height is short), the block centred in the panel */
+static void plug_pair_web(KApp *a, const KLayout *L, const KLayout *E, KRect room)
+{
+    const int gap = 12;
+    int cs, hs, ce = 0, he = 0, side;
+    KRect fs, fe;
+    plug_natural(L, &cs, &hs);
+    if (E) plug_natural(E, &ce, &he);
+    fs = plug_fit(L, room, cs, hs, 1);
+    if (!E) { plug_section(a, L, fs, 2); return; }
+    fe = plug_fit(E, room, ce, he, 1);
+    side = fs.w + gap + fe.w <= room.w;
+    if (side) {   /* across: the pair centred, each down the middle */
+        const int x0 = room.x + (room.w - fs.w - gap - fe.w) / 2;
+        fs.x = (int16_t)x0; fe.x = (int16_t)(x0 + fs.w + gap);
+    } else {      /* one over the other: shortened alike to fit, the pair centred down the panel */
+        const int need = fs.h + gap + fe.h;
+        if (need > room.h) {
+            const int inner = fs.h + fe.h - 4 * PLUG_PAD, avail = room.h - gap - 4 * PLUG_PAD;
+            hs = hs * avail / (inner > 0 ? inner : 1); he = he * avail / (inner > 0 ? inner : 1);
+            fs = plug_fit(L, room, cs, hs, 1); fe = plug_fit(E, room, ce, he, 1);
+        }
+        fs.y = (int16_t)(room.y + (room.h - fs.h - gap - fe.h) / 2); fe.y = (int16_t)(fs.y + fs.h + gap);
+    }
+    plug_section(a, L, fs, 2);
+    plug_section(a, E, fe, 2);
+}
 int plugin_layout_view(KApp *a)
 {
     const int t = a->track, edit = a->page == K_PAGE_EDIT, scr = k_screen_kind(cv.w, cv.h);
@@ -328,6 +438,7 @@ int plugin_layout_view(KApp *a)
         E = k_plugin_layout(a->sound[t], K_LPAGE_EDIT, scr);
         wide_head(a, K_PAGE_SOUND, 0, 0, en, t);
         if (drum) g_text(&cv, whole.x + 10, top - lh, GF_S, lane, th.accent);
+        if (a->lay & K_LAY_ENGINE_LIST) { plug_pair_web(a, L, E, (KRect){whole.x + 10, top, whole.w - 20, h}); return 1; }
         plug_layout(a, L, (KRect){whole.x + 8, top, whole.w - 16, E ? h / 2 : h}, 2);
         if (E) {
             g_fill(&cv, whole.x + 10, top + h / 2, whole.w - 20, 1, k_mix(th.bg, th.text, 12));
@@ -338,15 +449,13 @@ int plugin_layout_view(KApp *a)
     g_fill(&cv, p.x, p.y, p.w, p.h, th.bg);
     preset_line(a, p.x + 6, p.y, p.x + p.w - 6);
     if (!edit) {
-        char eb[24];
-        const int ew = (snprintf(eb, sizeof eb, "<  %s  >", en->name), g_text_w(GF_S, eb));
-        g_text(&cv, p.x + p.w - 6 - ew, p.y + 3, GF_S, eb, th.accent);
-        k_set_bounds(a, K_NODE_SOUND, 0, (KRect){p.x + p.w - 8 - ew, p.y, ew + 4, g_text_h(GF_M)});
+        engine_selector(a, p.x + p.w - 6, p.y, k_engine_long_name(a->sound[a->track]), th.accent, 0);   /* (its full name: "E.Piano") */
     }
     area = (KRect){p.x + 2, p.y + g_text_h(GF_M) + 4, p.w - 4, 0};
     if (drum) { g_text(&cv, area.x + 4, area.y, GF_S, lane, th.accent); area.y += g_text_h(GF_S) + 2; }
     area.h = p.y + p.h - area.y;
-    plug_layout(a, L, area, edit);
+    if (a->lay & K_LAY_ENGINE_LIST) { int cw, ch; plug_natural(L, &cw, &ch); plug_section(a, L, plug_fit(L, area, cw, ch, 1), edit); }
+    else plug_layout(a, L, area, edit);
     return 1;
 }
 /* VECTOR's display is host-owned. Besides X/Y, show the *assigned*
@@ -418,10 +527,7 @@ void pic_synth_vanilla(KApp *a)
     g_fill(&cv, p.x, p.y, p.w, p.h, th.bg);
     preset_line(a, p.x + 6, p.y, p.x + p.w - 6);   /* the preset over SOUND and EDIT (as the panels), the page's tabs beside it */
     if (!edit) {   /* the engine at the right of it: its node (a D-pad's, a touch's) */
-        char eb[24];
-        const int ew = (snprintf(eb, sizeof eb, "<  %s  >", mx ? gone_word(a, a->track) : en->name), g_text_w(GF_S, eb));
-        g_text(&cv, p.x + p.w - 6 - ew, p.y + 3, GF_S, eb, mx ? th.rec : th.accent);
-        k_set_bounds(a, K_NODE_SOUND, 0, (KRect){p.x + p.w - 8 - ew, p.y, ew + 4, g_text_h(GF_M)});
+        engine_selector(a, p.x + p.w - 6, p.y, mx ? gone_word(a, a->track) : k_engine_long_name(k), mx ? th.rec : th.accent, mx);
     }
     y = p.y + g_text_h(GF_M) + 4;
     if (vector) {

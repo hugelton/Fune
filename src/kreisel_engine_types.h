@@ -89,6 +89,10 @@ typedef struct {
     uint8_t note, vel, gate, active;
     uint8_t stage;               /* env: 0 off, 1 attack, 2 decay/sustain, 3 release */
     uint8_t side;                /* SPREAD (fx.c mix_spread): 0 left of PAN, 1 right; set as the voice starts */
+    uint8_t legato;              /* (Kreisel, interface 1.7: in what was padding, no layout moved) set as the voice starts: 1 when
+                                  * this note came while the same voice still sounded with its key held (a mono engine's, poly 1,
+                                  * next note before the last one's off: a slide or a tie), 0 otherwise. Read it in note_on. An
+                                  * older host leaves it 0 */
     int32_t env;                 /* Q24 */
     int32_t env_out;             /* last control-rate amplitude, Q15 */
     int32_t pitch16, pitch_cur;  /* 1/16 semitone, with glide */
@@ -105,8 +109,8 @@ typedef struct {                 /* per-voice control-rate modulation, computed 
     uint32_t inc;                /* phase increment of the base pitch */
     int32_t pitch16;
     int32_t amp0, amp1;          /* Q15 ramp over the block */
-    int32_t cutoff;              /* 0..127 << 8 */
-    int32_t shape;               /* 0..127 << 8 */
+    int32_t cutoff;              /* an offset in 0..127 << 8 units: 0 with no modulation */
+    int32_t shape;               /* 0..127 << 8, centred: 64 << 8 with no modulation */
     int32_t envq15;              /* env value (for engines that use it as a mod source) */
     int32_t fine;                /* the residual below 1/16 semitone in inc: unison detune, TUNE, bend (1/4096) */
 } vmod_t;
@@ -134,7 +138,8 @@ typedef struct {                 /* an engine (engines.c ENGINES[]; the eng_*.c 
     const preset_t *presets;
     uint8_t npresets;
     uint8_t knob[4];             /* HOME: the four parameters on KNOB 1..4 */
-    uint8_t poly;                /* voice cap for POLY and UNISON, 0 = NVOICE */
+    uint8_t poly;                /* voice cap for POLY and UNISON, 0 = NVOICE. Kreisel (interface 1.7) caps a track's voices at it:
+                                  * 1 is a mono engine, every note on the one voice (voice_t.legato then tells a slide) */
     uint8_t sampled;             /* 1 = plays recorded material (a position, not a phase): voice.c keeps
                                   * no phases over a retrigger, spreads none for UNISON, renders at SUS 0 */
     uint8_t keep;                /* bit k: s[k] is kept when a sounding voice is retriggered (filters) */
@@ -157,13 +162,14 @@ typedef struct {                 /* an engine (engines.c ENGINES[]; the eng_*.c 
      * done() says so (once per control tick, before the render), not at the end of the ADSR's release */
     uint8_t ownenv;
     int (*done)(struct track *t, voice_t *v);
-    /* bytes of the part's engine memory (engines.c eng_mem, at most ENG_MEM_PART) the engine keeps its state
-     * in, 0 = none: a part plays one engine at a time, so they share one region; on a switch to the engine
-     * (after the old one's fade) the region is zeroed when another engine had it (eng_mem_claim) */
+    /* (Kreisel, interface 1.5) bytes of the part's memory the engine keeps its state in, at most K_PART_MEM, 0 = none: a
+     * part plays one engine at a time, so they share one region; it is zeroed when the track turns to an engine that asks
+     * for memory. The engine finds it with KHostApi.part_mem (docs/PLUGIN_SDK.md) */
     uint16_t mem;
-    /* optional: once per block and part, after its voices, on their sum in out (n samples): an effect of the engine's
-     * own over the whole part (an echo, a resonator), also with no voice sounding; returns 1 while it still sounds
-     * (the host keeps mixing the part), 0 = silent */
+    /* optional (Kreisel, interface 1.5): once per block and part, after its voices, on their sum in out (n samples): an
+     * effect of the engine's own over the whole part (a chorus, an echo), also with no voice sounding; returns 1 while it
+     * still sounds (the host keeps calling it), 0 = silent. After the track leaves the engine a post that still sounds rings
+     * out on silence, faded over 16 blocks */
     uint32_t (*post)(struct track *t, int32_t *out, uint32_t n);
 } engine_t;
 

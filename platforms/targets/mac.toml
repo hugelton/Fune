@@ -13,3 +13,6 @@ size = [640, 360]          # units, drawn at the window's pixels
 [controls]
 input = ["pad", "touch", "keyboard", "mouse"]
 shown = 4
+
+[layout]
+add = ["page_words"]   # the pages named in words (Sound), one icon each in the list, no MIXER cell (HOME opens it), as the web

@@ -13,7 +13,7 @@
 enum { KIO_NOTE = 1, KIO_CC, KIO_REALTIME, KIO_KEY };            /* what comes in: a MIDI note (on / off), a control change, a realtime
                                                                    * byte (clock, start, stop), a key */
 enum { KIO_DO_NOTE = 1, KIO_DO_CLOCK, KIO_DO_ACTION, KIO_DO_PAGE, KIO_DO_GROUP, KIO_DO_CC, KIO_DO_HOLD,
-       KIO_DO_KNOB, KIO_DO_REL, KIO_DO_LEVEL };   /* what it does: a note on the track in hand
+       KIO_DO_KNOB, KIO_DO_REL, KIO_DO_LEVEL, KIO_DO_GROUP_HOLD };   /* what it does: a note on the track in hand
                                                                    * (k_note_in), the clock follower (k_clock_in), an action (a: its
                                                                    * KActionType, b: its argument), the page of the CC's value, a press of
                                                                    * a page button (a: its KPageGroup), the core's CC (k_cc_in: 7 level,
@@ -23,7 +23,8 @@ enum { KIO_DO_NOTE = 1, KIO_DO_CLOCK, KIO_DO_ACTION, KIO_DO_PAGE, KIO_DO_GROUP, 
                                                                    * CC's value (0 .. 127 across its range), REL the a-th knob turned by an
                                                                    * endless encoder (1 .. 63 up, 65 .. 127 down), LEVEL track a's level (-1:
                                                                    * the track in hand's). A CC row's `repeat` 1: a button, done on its press
-                                                                   * (a value of 64 or more) only */
+                                                                   * (a value of 64 or more) only. GROUP_HOLD: a page button told its
+                                                                   * press and release (a held GLO: the scenes' keys, k_io_glo_key) */
 enum {   /* keys past ASCII (a letter, a digit: its own lower-case code) */
     KIO_K_UP = 0x100, KIO_K_DOWN, KIO_K_LEFT, KIO_K_RIGHT, KIO_K_PGUP, KIO_K_PGDN, KIO_K_HOME, KIO_K_INS,
     KIO_K_F1 = 0x110   /* .. F12: KIO_K_F1 + 11 */
@@ -48,6 +49,13 @@ void k_io_midi_dev(KApp *app, int port, int dev, const uint8_t *bytes, int n, ui
 void k_io_dev_map(int dev, const KIOMap *map, int n);
 /* a key (KIO_K_* or ASCII), down or up, repeating: 1 when the table took it */
 int k_io_key(KApp *app, int code, int down, int repeat, uint32_t ms);
+#ifndef KREISEL_BITMAP_FONT
+/* the digits 1 .. 0 as pages, from the Zero's table (1 HOME, 2 SEQ, 3 GLO held, 4 Sound .. 9 ARP, 0 the page menu): 1 when taken */
+int k_io_page_key(KApp *app, int code, int down, int repeat, uint32_t ms);
+#endif
+/* a keyboard with GLO held (the Zero's 3, a computer's `): q w e r t y u i, a s d f g h j k the scenes 1 .. 16 (the FM-1's white keys),
+ * z x c v the tracks' mutes, b n m , their solos (its black keys), as K_ACT_KEY. 1 when it took the key (its press; a repeat, nothing) */
+int k_io_glo_key(KApp *app, int code, int down, int repeat, uint32_t ms);
 /* MIDI in by name (io.conf's [midi] in = a part of a port's name; the Connect tab's MIDI in Named): "" none */
 void k_io_set_in_name(const char *name);
 /* MIDI out (the layer's other side): the platform's sender of one message (status and its data);

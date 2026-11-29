@@ -4,12 +4,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 #include "kreisel.h"
 #include "kreisel_plugin.h"
 #include "kreisel_plugin_load.h"
 #include "kreisel_audio.h"
 #include "kreisel_song.h"
-#include "kreisel_demo.h"
+#include "kreisel_version.h"
 #include "kreisel_io.h"
 #include "controllers.h"
 #include "midi.h"
@@ -29,6 +30,13 @@
 #if K_WITH_SAMPLES
 #include "sampler.h"
 #endif
+
+/* SIGINT and SIGTERM (a launcher closing the app: the Zero's Harbour Shell sends SIGINT when Esc is held, then kills it 1.5 s
+ * later; a terminal's Ctrl+C; a system shutting down): the main loop ends as on a window's close, so the shutdown below runs
+ * (the audio stopped, MIDI and Link closed, a desktop's session kept). SDL's own handlers are not relied on: with --fb there is
+ * no video, and none was seen to fire. */
+static volatile sig_atomic_t quit_signal;
+static void on_quit_signal(int sig) { quit_signal = sig; }
 
 /* Render callback: only KAudio is accessed on the SDL audio thread. */
 static void audio_callback(void *userdata, Uint8 *bytes, int length)
@@ -68,7 +76,6 @@ static void usage(void){
     fputc('\n',stderr);
 }
 
-static int desk_any_song(void){int i;for(i=0;i<K_SONG_SLOTS;i++)if(k_save_used(K_STORE_SONG,i))return 1;return 0;}   /* (a first start: none saved) */
 int main(int argc,char **argv){
     const KProfile *profile=k_profile_find("mac");   /* the desktop's own: 640 x 360, a mouse (--profile another device, --size any screen) */
     const char *shot=NULL,*shot_all=NULL,*panel_name=NULL,*open_path=NULL;int page=0,i,menu=0,touch=-1,free_input=0,font=-1,fullscreen=0;const char*fb_path=NULL,*keys_path=NULL;int console_port=0;KThemeId theme=K_THEME_DARK;
@@ -118,6 +125,7 @@ int main(int argc,char **argv){
     }
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS,"0");
     if(fb_path&&(shot||shot_all||panel_name)){usage();return 2;}
+    if(!(shot||shot_all))fprintf(stderr,"version: Fune %s, profile %s\n",KREISEL_VERSION,profile->name);   /* (the log's first line of the program's own) */
     if(SDL_Init(fb_path?SDL_INIT_EVENTS|SDL_INIT_TIMER:SDL_INIT_VIDEO|SDL_INIT_GAMECONTROLLER|SDL_INIT_TIMER)!=0){   /* --fb: no video (no EGL, no GL) */
         fprintf(stderr,"SDL initialization: %s\n",SDL_GetError());return 1;
     }
@@ -170,9 +178,7 @@ int main(int argc,char **argv){
     if(data_dir[0]&&k_store_set(k_store_file(data_dir))==0){   /* SAVE's slots: <data>/songs, presets (screenshots: none, they stay deterministic) */
         k_settings_load(&app);
         if(session&&desk_session_load(&app,data_dir,&keep)==0)fprintf(stderr,"session: opened as it was left\n");   /* the desktop: where it was left */
-        else if(KREISEL_DEMO_SONG==1&&!(shot||shot_all)){if(k_demo_load(&app)==0)fprintf(stderr,"song: %s (the demo, while developing)\n",k_demo_name);}   /* (kreisel_demo.h) */
-        else if(!app.set_v[K_SET_RESTORE]&&k_save_boot(&app)==0)fprintf(stderr,"song: slot %d loaded\n",app.song_from);   /* else the song written last */
-        else if(KREISEL_DEMO_SONG==2&&!(shot||shot_all)&&!desk_any_song()){if(k_demo_load(&app)==0)fprintf(stderr,"song: %s (the demo: nothing saved yet)\n",k_demo_name);}
+        else if(!app.set_v[K_SET_RESTORE]&&k_save_boot(&app)==0)fprintf(stderr,"song: slot %d loaded\n",app.song_from);   /* else the song written last (else the empty song: a first start) */
         if(session&&keep.ok){   /* the window where it was (only if that place is still on a display) */
             SDL_Rect d;int k2,on=0;
             for(k2=0;k2<SDL_GetNumVideoDisplays();k2++)if(SDL_GetDisplayUsableBounds(k2,&d)==0&&keep.x+40>=d.x&&keep.y>=d.y-8&&keep.x+40<d.x+d.w&&keep.y<d.y+d.h)on=1;
@@ -226,6 +232,7 @@ int main(int argc,char **argv){
         }}
 #if K_WITH_SAMPLES
         sdl_sampler_input(ac.in);
+        if(audio_dev)sdl_sampler_rate(have.freq);
 #endif
         if(audio_dev){
             fprintf(stderr,"audio: %s, %s, %d Hz, %d frames\n",SDL_GetCurrentAudioDriver()?SDL_GetCurrentAudioDriver():"?",
@@ -244,8 +251,12 @@ int main(int argc,char **argv){
     int busy=1,dens=0;uint32_t fb_last=0;
     const int hidpi=session;   /* (the desktop app as itself; a device's profile stays in its own pixels) */
     if(hidpi)SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"1");   /* (the canvas's pixels, a little more or less than the window's: smoothly) */
+#ifndef _WIN32
+    signal(SIGINT,on_quit_signal);signal(SIGTERM,on_quit_signal);   /* (after SDL_Init: these, not SDL's) */
+#endif
     while(running){
         SDL_Event e;
+        if(quit_signal){fprintf(stderr,"quit: signal %d\n",(int)quit_signal);break;}
         if(busy){while(SDL_PollEvent(&e))process_event(&app,&e,renderer,&running);}
         else if(SDL_WaitEventTimeout(&e,100)){   /* still: sleep until input (or a tenth of a second) */
             process_event(&app,&e,renderer,&running);

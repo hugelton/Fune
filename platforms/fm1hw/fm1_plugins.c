@@ -115,8 +115,47 @@ static void pl_rescan(void)
             }
 }
 
+#if K_WITH_PLUG_LIST
+static int pl_switch(int i, int on);
+static int pl_erase_image(int i);
+static uint32_t pl_free(void);
+/* the settings' Plugins list (kreisel.h KPlugHost): the images as listed, switched on / off as `plugon N` / `plugoff N` do */
+static int plh_count(void *ctx) { (void)ctx; return pl_n; }
+static int plh_row(void *ctx, int i, KPlugRow *r)
+{
+    const KImageSlot *s;
+    (void)ctx;
+    if (i < 0 || i >= pl_n) return -1;
+    s = &pl_slot[i];
+    r->uid = s->h.uid; r->version = s->h.version; r->kind = s->h.kind;
+    r->on = s->state != K_IMG_BAD && k_image_on(&s->h);
+    r->live = s->state == K_IMG_LIVE;
+    r->refused = s->state == K_IMG_BAD || s->state == K_IMG_REFUSED;
+    r->size = s->len;
+    r->name = r->live ? (s->h.kind == K_PLUG_EFFECT ? k_effect_at(s->index)->desc->name : k_engine_at(s->index)->name) : 0;
+    return 0;
+}
+static int plh_set_on(void *ctx, int i, int on)
+{
+    int rc;
+    (void)ctx;
+    if (i < 0 || i >= pl_n || ((rc = pl_switch(i, on)) != 0 && rc != -1)) return -1;   /* (-1: already so) */
+    if (on && pl_slot[i].state != K_IMG_LIVE) {   /* (taken now when it can be, as plugon) */
+        pl_open_code();
+        if (k_image_load_one(pl_xip_at(0), FM1_XIP(PL_LO), PL_LEN, pl_slot, pl_n, i, &PL_POOL))
+            pl_mark.state = PL_ACTIVE;
+    }
+    return 0;
+}
+static int plh_erase(void *ctx, int i) { (void)ctx; return i >= 0 && i < pl_n ? pl_erase_image(i) : -1; }   /* (live: refused) */
+static uint32_t plh_room(void *ctx) { (void)ctx; return pl_free(); }
+static const KPlugHost PL_HOST = {plh_count, plh_row, plh_set_on, plh_erase, plh_room, 0};
+#endif
 static void pl_boot(int home_held)
 {
+#if K_WITH_PLUG_LIST
+    k_plug_host_set(&PL_HOST);
+#endif
     uint32_t i, w;
     int any = 0, skip;
     if (!flash_ok) {

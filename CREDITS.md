@@ -14,6 +14,8 @@ thanks the work below; each keeps its own licence (see [LICENSE](LICENSE) and [L
 - Hardware layer: [felucca-bsp](https://github.com/hugelton/felucca-bsp) (MPL-2.0), maintained with
   [charlesvestal](https://github.com/charlesvestal) and [keremimo](https://github.com/keremimo); its authors and history in
   `third_party/felucca-bsp/NOTICE`
+- Plugins: Acid (`plugins/acid`, MIT) is based on [Open303](https://github.com/RobinSchmidt/Open303) by Robin Schmidt (MIT),
+  ported to integers; it is a plugin with its own licence, not part of Fune's MPL-2.0 core
 - Package format and boot files: the [JieLi AC79 SDK](https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK) (Apache-2.0; three of its files
   are put into every FM-1 package, none in this tree)
 

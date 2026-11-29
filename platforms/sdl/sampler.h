@@ -9,6 +9,8 @@
 void sdl_sampler_init(const char *data_dir);
 /* the capture's device (io.conf [audio] audio_in: "" the system's, "none" no input), once the audio has started */
 void sdl_sampler_input(const char *name);
+/* the rate to record at (the output's: the Zero's ES8389 runs at 48 kHz); 44100 until told, never while the input is open */
+void sdl_sampler_rate(int hz);
 /* each frame: the input opened or closed with the page, a recording that ended taken into the track */
 void sdl_sampler_tick(KApp *app);
 /* a .wav dropped on the window: 1 when taken (copied into the folder, given to the track in hand if it plays the Sampler) */

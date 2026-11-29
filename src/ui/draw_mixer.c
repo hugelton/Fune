@@ -131,6 +131,7 @@ static void pic_mixer_strips(KApp *a)
         hy = ty0 + 10 + tr * (100 - v) / 100;
         slot(fx, ty0, gh - 20);
         if (mine && no_cards(a)) k_set_bounds(a, K_NODE_PARAM, 0, (KRect){fx - 10, gy, mx + 6 - (fx - 10), gh});   /* (the fader with its meter) */
+        if (mine && k_ghost(a, 0, now) >= 0) g_fill(&cv, fx - 8, ty0 + 10 + tr * (100 - k_ghost(a, 0, now)) / 100, 16, 1, ghost_col());   /* K6: where it stood */
         g_panel(&cv, fx - 8, hy - 10, 16, 20, 4, tv ? th.accent : th.text, 45);
         g_fill(&cv, fx - 4, hy, 9, 1, th.ink);
         /* the meter: the level a track just sounded (until there is audio, its steps), green, red at the top */
@@ -178,6 +179,54 @@ static void text_two_lines(int x, int cy, GFont f, const char *str, int maxw, ui
  * track's colour filling its row, the pattern in miniature in a lighter ink (a note's height for a synth, the lanes
  * hit for a drum track). The playhead a line through the rows. SELECT or a tap picks the track; the cards are
  * the four levels. */
+/* K13: the engines' faces on the TRACKS tiles. A look for the owner to choose: off by default
+ * (KREISEL_TRACKS_FACES 0: the notes, as before); 1 the face over a thin strip of the notes (the playhead through it), 2 the face
+ * alone. An engine with no face (KEngine.tile 0: DRUM, a plugin, a missing one) keeps the notes. */
+#ifndef KREISEL_TRACKS_FACES
+#define KREISEL_TRACKS_FACES 0
+#endif
+static int tracks_faces = KREISEL_TRACKS_FACES;
+void ui_tracks_faces(int v) { tracks_faces = v; }
+typedef struct { KDraw g; int x, y, left; uint32_t col[K_COL_COUNT]; } TilePic;   /* the frame's place, the calls left, the track's tints */
+static int tile_spend(const KDraw *g) { TilePic *q = (TilePic *)g->host; return q->left > 0 ? (q->left--, 1) : 0; }
+static uint32_t tile_col(const KDraw *g, int c) { return ((const TilePic *)g->host)->col[c >= 0 && c < K_COL_COUNT ? c : K_COL_TEXT]; }
+static void tile_fill(const KDraw *g, int x, int y, int w, int h, int c)
+{
+    const TilePic *q = (const TilePic *)g->host;
+    if (!tile_spend(g)) return;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > g->w) w = g->w - x;
+    if (y + h > g->h) h = g->h - y;
+    if (w > 0 && h > 0) g_fill(&cv, q->x + x, q->y + y, w, h, tile_col(g, c));
+}
+static void tile_line(const KDraw *g, int x0, int y0, int x1, int y1, int c)
+{
+    const TilePic *q = (const TilePic *)g->host;
+    if (!tile_spend(g) || x0 < 0 || y0 < 0 || x1 < 0 || y1 < 0 || x0 >= g->w || x1 >= g->w || y0 >= g->h || y1 >= g->h) return;
+    g_line(&cv, q->x + x0, q->y + y0, q->x + x1, q->y + y1, 1, tile_col(g, c));
+}
+static int tile_text(const KDraw *g, int x, int y, const char *s, int c) { (void)g; (void)y; (void)s; (void)c; return x; }   /* (a face has no words) */
+static int tile_text_w(const KDraw *g, const char *s) { (void)g; (void)s; return 0; }
+static int tile_scope(const KDraw *g, int8_t *d, int n) { (void)g; (void)d; (void)n; return 0; }
+/* track t's face in r, if its engine has one: 1 drawn */
+static int tile_face(const KApp *a, int t, KRect r, uint32_t hue, int lvl)
+{
+    const KEngine *e = k_engine_at(a->sound[t]);
+    void (*face)(const KDraw *, const int16_t *, int, int) = k_engine_tile(a->sound[t]);
+    int16_t v[K_ENGINE_PARAMS];
+    TilePic q;
+    int i;
+    if (!tracks_faces || !face || k_track_missing(a, t) || r.w < 16 || r.h < 10) return 0;
+    for (i = 0; i < e->nparams && i < K_ENGINE_PARAMS; i++) v[i] = (int16_t)a->params[t][K_PAGE_SOUND][4 + i];
+    q.g.size = sizeof(KDraw); q.g.version = 1; q.g.w = (int16_t)r.w; q.g.h = (int16_t)r.h; q.g.screen = 0; q.g.lit = 1; q.g.text_h = (int16_t)g_text_h(GF_S);
+    q.g.fill = tile_fill; q.g.line = tile_line; q.g.text = tile_text; q.g.text_w = tile_text_w; q.g.scope = tile_scope; q.g.host = &q;
+    q.x = r.x; q.y = r.y; q.left = 400;   /* (a face: a hundred or two strokes) */
+    q.col[K_COL_BG] = hue; q.col[K_COL_FAINT] = k_mix(hue, 0xFFFFFF, 14); q.col[K_COL_LINE] = k_mix(hue, 0xFFFFFF, 30);
+    q.col[K_COL_MID] = k_mix(hue, 0xFFFFFF, 50); q.col[K_COL_TEXT] = k_mix(hue, 0xFFFFFF, 78); q.col[K_COL_ACCENT] = 0xFFFFFF; q.col[K_COL_ALERT] = th.rec;
+    face(&q.g, v, e->nparams, lvl > 100 ? 100 : lvl);
+    return 1;
+}
 static void pic_home_rows(KApp *a)
 {
     int t, i, ruler = 0, rh = (pic.h - ruler - 1) / K_TRACKS, hw = 70, rx = pic.x + hw, rw = pic.w - hw, px = rx + 3, pw = rw - 3 - 10, cw = pw / K_STEPS;
@@ -195,6 +244,15 @@ static void pic_home_rows(KApp *a)
             /* (its preset's name, in two lines if need be) */
         }
         g_colored(&cv, rx + 1, ry, rw - 3, rrh, 4, cur ? hue : k_mix(th.bg, hue, 82));   /* the region */
+        lvl = track_meter(a, t);
+        if (tile_face(a, t, (KRect){(int16_t)(px - 1), (int16_t)(ry + 2), (int16_t)(pw + 1), (int16_t)(rrh - 4 - (tracks_faces == 1 ? 7 : 0))}, cur ? hue : k_mix(th.bg, hue, 82), lvl)) {
+            if (tracks_faces == 1) {   /* the notes: a thin strip under the face, a tick a step that sounds */
+                const int sy = ry + rrh - 7;
+                g_fill(&cv, px, sy - 1, pw - 2, 1, k_mix(hue, 0xFFFFFF, cur ? 22 : 14));
+                for (i = 0; i < K_STEPS; i++) if (k_step_on(a, t, i)) g_fill(&cv, px + i * cw + 1, sy + 1, cw - 1 < 2 ? 2 : cw - 1, 3, ink);
+            }
+            goto meter;
+        }
         for (i = 0; i < K_STEPS; i++)
             if ((a->steps[t][a->pattern[t]] >> i) & 1) { int n = step_top(a, t, a->pattern[t], i); if (n < lo) lo = n; if (n > hi) hi = n; }
         for (i = 0; i < K_STEPS; i++) {   /* the pattern in miniature, under the name */
@@ -211,11 +269,17 @@ static void pic_home_rows(KApp *a)
             }
             g_rrect(&cv, cx + 1, by, cw - 1 < 2 ? 2 : cw - 1, bh, 1, ink);
         }
+    meter:
         lvl = track_meter(a, t);   /* the level it just sounded, at the right */
         g_sunken(&cv, mx, my, 4, mh, 2, k_mix(hue, 0x000000, 35));
         if (lvl > 0) meter_fill(mx, my, 4, mh, lvl);
     }
-    if (a->playing && a->step >= 0) {   /* the playhead: a notch on the ruler and a line down through the rows */
+    if (a->playing && a->step >= 0 && tracks_faces == 2) {   /* (K13, the faces alone: the playhead only on a tile that shows its notes) */
+        int lx = px + a->step * cw + cw / 2;
+        for (t = 0; t < K_TRACKS; t++) {
+            if (!k_engine_tile(a->sound[t]) || k_track_missing(a, t)) g_fill(&cv, lx, pic.y + t * rh + 2, 1, rh - 3, th.text);
+        }
+    } else if (a->playing && a->step >= 0) {   /* the playhead: a notch on the ruler and a line down through the rows */
         int lx = px + a->step * cw + cw / 2;
         g_fill(&cv, lx, pic.y, 1, pic.h, th.text);
     }
@@ -277,7 +341,7 @@ void pic_home(KApp *a)
 
 /* the whole mixer is one box, the strips inside it */
 /* a fader standing up, as a console's: its dB scale left of the rail, the meter right of it */
-static void mix_strip_fader(int cx, int top, int bottom, int v, int lvl, int lit, uint32_t hue, int numbers)
+static void mix_strip_fader(int cx, int top, int bottom, int v, int lvl, int lit, uint32_t hue, int numbers, int ghost)
 {
     static const int DB[6] = {6, 0, -6, -12, -24, -48};
     const int h = bottom - top, rail = cx - 4, mx = cx + 12;
@@ -292,6 +356,7 @@ static void mix_strip_fader(int cx, int top, int bottom, int v, int lvl, int lit
     }
     slot(rail, top, h);
     hy = top + 8 + tr - tr * v / 100;
+    if (ghost >= 0) g_fill(&cv, rail - 9, top + 8 + tr - tr * ghost / 100, 19, 1, ghost_col());   /* K6: where it stood before this touch */
     g_panel(&cv, rail - 9, hy - 8, 19, 16, 4, lit ? th.accent : th.text, 45);
     g_fill(&cv, rail - 5, hy, 11, 1, lit ? th.ink : hue);
     g_sunken(&cv, mx - 3, top, 7, h, 2, th.bg);
@@ -345,7 +410,7 @@ static void pic_mixer_wide(KApp *a)
         g_text_box(&cv, x0, y, sw, 14, GF_S, b, mine ? th.text : th.mid, 0);   /* the level, over its fader */
         y += 18;
         if (trk) lvl = track_meter(a, t);
-        mix_strip_fader(sw >= 70 ? cx + 8 : cx, y + 4, foot - 26, v, lvl, mine && (card_wanted(a, 0) || hot_param(a, 0)), trk ? track_hue(t) : th.text, sw >= 70);
+        mix_strip_fader(sw >= 70 ? cx + 8 : cx, y + 4, foot - 26, v, lvl, mine && (card_wanted(a, 0) || hot_param(a, 0)), trk ? track_hue(t) : th.text, sw >= 70, mine ? k_ghost(a, 0, now) : -1);
         if (trk) mix_ctl[t][0] = (KRect){x0 + 4, y + 4 + 8, sw - 8, foot - 26 - y - 4 - 16};   /* (its handle's travel) */
         if (mine) {
             k_set_bounds(a, K_NODE_PARAM, 0, (KRect){x0 + 4, y, sw - 8, foot - 26 - y + 4});   /* the fader: the level */
@@ -398,6 +463,7 @@ static void pic_mixer_rows(KApp *a)
             const int hi = k == 2 ? lvl : (lvl < EDGE[k + 1] ? lvl : EDGE[k + 1]), lo = EDGE[k];
             if (hi > lo) g_fill(&cv, fx0 + 2 + (sw - 4) * lo / 100, fy - 1, (sw - 4) * (hi - lo) / 100, 2, mcol[k]);
         }
+        if (mine && k_ghost(a, 0, now) >= 0) g_fill(&cv, fx0 + 5 + (sw - 10) * k_ghost(a, 0, now) / 100, fy - 7, 1, 14, ghost_col());   /* K6: where it stood */
         g_rrect(&cv, hx - 5, fy - 7, 10, 14, 3, tv ? th.accent : th.text);   /* the handle */
         g_fill(&cv, hx, fy - 4, 1, 8, th.ink);
         knob(pan_cx, cy - 4, 9, pan, 1, tp ? th.accent : th.ok, th.line, th.text);   /* the pan, */

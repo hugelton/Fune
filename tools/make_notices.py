@@ -9,6 +9,9 @@
                                            SDL2 (zlib) where it is bundled, Ableton Link and asio (the SDL builds with Link,
                                            cmake's KREISEL_LINK, on unless turned off)
   tools/make_notices.py host OUT.txt --no-link   a host build without Link (the web's, or -DKREISEL_LINK=OFF)
+  tools/make_notices.py plugin DIR OUT.txt        a plugin handed out on its own (a .kpl, a library): its folder's LICENSE and every
+                                           LICENSE-* beside it (the parts it is made from: extern/fune-plugins/macro's Mutable Instruments
+                                           Plaits, MIT)
 
 Every licence's full text is put in (from the files in the repository), with the notices as their authors wrote them."""
 import sys
@@ -48,13 +51,33 @@ def section(title, body):
     return "=" * 100 + "\n" + title + "\n" + "=" * 100 + "\n\n" + body.rstrip() + "\n\n"
 
 
+def plugin_notices(folder, out):
+    """a plugin's own notices: its LICENSE, then each LICENSE-* (what it is made from), as its folder holds them"""
+    d = Path(folder)
+    if not (d / "LICENSE").exists():
+        sys.exit(f"{d}: no LICENSE")
+    parts = [f"NOTICES - the Fune plugin in {d.name}/\n\nThe plugin is under its own licence (below); it contains the parts after "
+             "it, each under its own licence.\n\n", section(f"{d.name}: its licence", (d / "LICENSE").read_text(encoding="utf-8"))]
+    for extra in sorted(d.glob("LICENSE-*")):
+        parts.append(section(f"{extra.name[len('LICENSE-'):]}: what it is made from", extra.read_text(encoding="utf-8")))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("".join(parts), encoding="utf-8")
+    print(f"{out}: plugin {d.name}, {out.stat().st_size} bytes")
+
+
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "plugin":
+        plugin_notices(sys.argv[2], Path(sys.argv[3]))
+        return
     if len(sys.argv) not in (3, 4) or sys.argv[1] not in ("firmware", "host") or sys.argv[3:] not in ([], ["--no-link"]):
         sys.exit(__doc__)
     kind, out = sys.argv[1], Path(sys.argv[2])
     link = kind == "host" and sys.argv[3:] != ["--no-link"]
     parts = ["THIRD-PARTY NOTICES - Fune\n\nFune itself is under its own licence (LICENSE.txt). It contains the parts below, each "
-             "under its own licence; nothing in Fune's licence limits what these licences allow you to do with these parts.\n\n"]
+             "under its own licence; nothing in Fune's licence limits what these licences allow you to do with these parts.\n\n"
+             "Plugins are not part of Fune: each folder under plugins/ (and each plugin of the official repository, "
+             "extern/fune-plugins) carries its own licence and notices in its folder (MINI, extern/fune-plugins/mini: GPL-3.0-or-later, "
+             "based on CA-72 by Idle Foundry), and is handed out with them, apart from Fune's packages.\n\n"]
     if link:
         parts.append(section(
             "Ableton Link (GNU General Public License, version 2 or later): this program as a whole is under the GPL",

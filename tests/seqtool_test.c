@@ -34,7 +34,7 @@ int main(void) {
         for (i = 0; i < K_ROLL_NOTES; i++) if (a.roll[0][i].len && (a.roll[0][i].at >> 4) == 1) assert(a.roll[0][i].note == 76);
         assert(k_seq_tool(&a, K_TOOL_UNDO, 0, 0));   /* the transpose undone */
         for (i = 0; i < K_ROLL_NOTES; i++) if (a.roll[0][i].len && (a.roll[0][i].at >> 4) == 1) assert(a.roll[0][i].note == 64);
-        assert(k_seq_tool(&a, K_TOOL_UNDO, 0, 0));   /* and redone */
+        assert(k_hist_redo(&a));   /* and redone (D7: forward is its own; UNDO again goes a step further back) */
         for (i = 0; i < K_ROLL_NOTES; i++) if (a.roll[0][i].len && (a.roll[0][i].at >> 4) == 1) assert(a.roll[0][i].note == 76);
         assert(notes(&a, 0, 0) == a0);
         /* REVERSE: a note's end goes where its start was */
@@ -106,7 +106,10 @@ int main(void) {
         k_dispatch(&b, (KAction){K_ACT_SAVE, 0, 0, 0}); assert(!b.tools_open && b.steps[0][0] == k_euclid(5, 1));   /* kept */
         k_dispatch(&b, (KAction){K_ACT_TOOLS, 0, 0, 0}); assert(b.tools_sel == 1);   /* (the row in hand kept) */
         b.tools_sel = 8; assert(k_tools_item(&b, 8) == K_TOOL_CLEAR);   /* (Duplicate in Copy and Paste's place) */
-        k_dispatch(&b, (KAction){K_ACT_PARAM_DELTA, 0, 2, 0}); assert(b.steps[0][0] == k_euclid(5, 1));   /* (no values: a knob does nothing) */
+        k_dispatch(&b, (KAction){K_ACT_PARAM_DELTA, 0, 2, 0}); assert(b.tool_x[K_TOOL_CLEAR] == 1 && !b.steps[0][0]);   /* (K1: every pattern, tried) */
+        k_dispatch(&b, (KAction){K_ACT_PARAM_DELTA, 0, -2, 0}); assert(b.tool_x[K_TOOL_CLEAR] == 0);
+        k_dispatch(&b, (KAction){K_ACT_BACK, 0, 0, 0}); assert(!b.tools_open && b.steps[0][0] == k_euclid(5, 1));   /* (let go: as it was) */
+        k_dispatch(&b, (KAction){K_ACT_TOOLS, 0, 0, 0}); b.tools_sel = 8;
         {   /* Dynamite (the clear): lit, the pattern kept until its fuse burns down; pressed again, put out */
             const uint32_t s0 = b.steps[0][0];
             k_dispatch(&b, (KAction){K_ACT_ACCEPT, 0, 0, 0}); assert(!b.tools_open && b.boom && b.steps[0][0] == s0);
@@ -204,8 +207,17 @@ int main(void) {
             k_dispatch(&r, (KAction){K_ACT_ACCEPT, 0, 0, 0}); assert(r.lane_on[1][r.cur_lane[1]] == (was ^ 2));
         }
         k_dispatch(&r, (KAction){K_ACT_LEFT, 0, 0, 0}); k_dispatch(&r, (KAction){K_ACT_LEFT, 0, 0, 0}); assert(r.track == 0);   /* (stops at the ends) */
-        k_dispatch(&r, (KAction){K_ACT_FOCUS_NEXT, 0, 0, 0}); assert(r.track == 1 && r.cur[1] == 1);   /* SELECT: the next column, the same row */
-        k_dispatch(&r, (KAction){K_ACT_FOCUS_PREV, 0, 0, 0}); assert(r.track == 0);
+        {   /* as ROLL (2026-11-22, F2): SELECT the row, K1 the column (the same row), a column a detent; the tempo left alone */
+            const int bpm = r.bpm;
+            k_dispatch(&r, (KAction){K_ACT_SELECT_DELTA, 1, 0, 0}); assert(r.track == 0 && r.cur[0] == 2);   /* SELECT: the next row */
+            k_dispatch(&r, (KAction){K_ACT_SELECT_DELTA, -1, 0, 0}); assert(r.track == 0 && r.cur[0] == 1);
+            k_dispatch(&r, (KAction){K_ACT_KNOB_TURN, 0, 3, 100}); assert(r.track == 1 && r.cur[1] == 1);   /* K1: the next column */
+            k_dispatch(&r, (KAction){K_ACT_KNOB_TURN, 0, -1, 200}); assert(r.track == 0 && r.cur[0] == 1);
+            k_dispatch(&r, (KAction){K_ACT_KNOB_TURN, 0, -1, 300}); assert(r.track == 0);   /* (stops at the ends) */
+            assert(r.bpm == bpm);
+            k_dispatch(&r, (KAction){K_ACT_SELECT_DELTA, -1, 0, 400}); k_dispatch(&r, (KAction){K_ACT_SELECT_DELTA, -1, 0, 500});
+            assert(r.cur[0] == K_STEPS - 1);   /* (the rows wrap, as ROLL's steps) */
+        }
     }
     {   /* a drum track: a tool on pattern A, then pattern B in hand: UNDO puts A's lane back, B's left alone */
         KApp u; k_init(&u); u.sound[1] = K_ENGINE_COUNT - 1; u.track = 1; u.cur_lane[1] = 0; u.lane_on[1][0] = 0x0001;
@@ -213,10 +225,10 @@ int main(void) {
         assert(k_pattern_set(&u, 1, 1)); u.lane_on[1][0] = 0x00F0;
         assert(k_seq_tool(&u, K_TOOL_UNDO, 0, 0) && k_lanes(&u, 1, 0)[0] == 0x0001 && u.lane_on[1][0] == 0x00F0);
     }
-    {   /* SONG: HOME + SELECT (the track) takes the cursor to that track's row, the scene kept */
-        KApp g; k_init(&g); k_open_page(&g, K_PAGE_SONG); g.track = 0; g.focused = 0 * K_SCENES + 3;
+    {   /* SONG: HOME + SELECT (the track) leaves the cursor on its entry */
+        KApp g; k_init(&g); k_chain_insert(&g, 0, 0, 1); k_chain_insert(&g, 1, 1, 1); k_open_page(&g, K_PAGE_SONG); g.track = 0; g.focused = 1;
         k_dispatch(&g, (KAction){K_ACT_TRACK_DELTA, 1, 0, 0});
-        assert(g.track == 1 && g.focus[g.focused].kind == K_NODE_SCENE && g.focus[g.focused].index == 1 * K_SCENES + 3);
+        assert(g.track == 1 && g.focus[g.focused].kind == K_NODE_SCENE && k_chain_entry(&g) == 1);
     }
     {   /* SEQ held + SELECT (the FM-1's way in): from HOME onto the SEQ page with the tools open, its release then
          * does nothing; HOME closes. Held alone a while: the same, with no SELECT */
@@ -232,22 +244,34 @@ int main(void) {
         k_dispatch(&c, (KAction){K_ACT_PAGE_GROUP_DOWN, K_GROUP_PATTERN, 0, 700});   /* a short SEQ: its next page, as before */
         k_dispatch(&c, (KAction){K_ACT_PAGE_GROUP_UP, K_GROUP_PATTERN, 0, 750}); assert(!c.tools_open && c.page == K_PAGE_STEP);
     }
-    {   /* SONG: insert, duplicate, delete, clear on the scene in hand; UNDO swaps back */
-        KApp d; uint8_t was[K_SCENES][K_TRACKS]; int s2;
-        k_init(&d); k_open_page(&d, K_PAGE_SONG);
-        for (i = 0; i < d.focus_count; i++) if (d.focus[i].kind == K_NODE_SCENE && d.focus[i].index == 2) d.focused = i;   /* track 1, scene 3 */
-        memcpy(was, d.song, sizeof was);
-        assert(k_tools_page(&d) && k_tools_item(&d, 0) == K_TOOL_SC_INSERT);
-        assert(k_seq_tool(&d, K_TOOL_SC_INSERT, 0, 0));
-        for (k = 0; k < K_TRACKS; k++) assert(d.song[2][k] == 4 && d.song[3][k] == was[2][k] && d.song[1][k] == was[1][k] && d.song[7][k] == was[6][k]);
-        assert(k_seq_tool(&d, K_TOOL_UNDO, 0, 0) && !memcmp(d.song, was, sizeof was));
-        assert(k_seq_tool(&d, K_TOOL_SC_DUP, 5, 0));   /* scene 3 onto scene 6, the rest as they were */
-        for (k = 0; k < K_TRACKS; k++) assert(d.song[5][k] == was[2][k] && d.song[2][k] == was[2][k] && d.song[3][k] == was[3][k] && d.song[6][k] == was[6][k]);
-        memcpy(d.song, was, sizeof was);
-        assert(k_seq_tool(&d, K_TOOL_SC_DELETE, 0, 0));
-        for (k = 0; k < K_TRACKS; k++) assert(d.song[2][k] == was[3][k] && d.song[6][k] == was[7][k] && d.song[7][k] == 4);
-        assert(k_seq_tool(&d, K_TOOL_SC_CLEAR, 1, 0));
-        for (s2 = 0; s2 < K_SCENES; s2++) for (k = 0; k < K_TRACKS; k++) assert(d.song[s2][k] == 4);
+    {   /* SONG: Insert, Duplicate, Delete, Take, Store, Dynamite on the entry in hand; UNDO swaps back (the scenes and the chain) */
+        KApp d; KChainEntry was[K_CHAIN];
+        k_init(&d);
+        for (i = 0; i < 6; i++) k_chain_insert(&d, i, i, i + 1);
+        k_open_page(&d, K_PAGE_SONG);
+        for (i = 0; i < d.focus_count; i++) if (d.focus[i].kind == K_NODE_SCENE && d.focus[i].index == 2) d.focused = i;   /* entry 3 */
+        memcpy(was, d.chain, sizeof was);
+        assert(k_tools_page(&d) && k_tools_item(&d, 0) == K_TOOL_SC_INSERT && k_tools_count(&d) == 7);
+        assert(!strcmp(k_tool_name(k_tools_item(&d, 3)), "Take") && !strcmp(k_tool_name(k_tools_item(&d, 4)), "Store"));
+        d.scene_now = 9;
+        assert(k_seq_tool(&d, K_TOOL_SC_INSERT, 0, 0));   /* the scene sounding, 4 bars, there */
+        assert(k_chain_len(&d) == 7 && d.chain[2].scene == 9 && d.chain[2].bars == 4 && d.chain[3].scene == was[2].scene && d.chain[6].scene == was[5].scene);
+        assert(k_seq_tool(&d, K_TOOL_UNDO, 0, 0) && !memcmp(d.chain, was, sizeof was));
+        assert(k_seq_tool(&d, K_TOOL_SC_DUP, 0, 0) && d.chain[3].scene == 2 && d.chain[3].bars == 3 && d.chain[4].scene == 3);
+        memcpy(d.chain, was, sizeof was);
+        assert(k_seq_tool(&d, K_TOOL_SC_DELETE, 0, 0) && k_chain_len(&d) == 5 && d.chain[2].scene == 3);
+        memcpy(d.chain, was, sizeof was);
+        for (k = 0; k < K_TRACKS; k++) d.pattern[k] = k & 3;
+        d.rest = 2;
+        assert(k_seq_tool(&d, K_TOOL_SC_STORE, 0, 0) && d.scene[2][0] == 0 && d.scene[2][1] == K_SCENE_REST && k_scene_used(&d, 2));   /* what sounds, into scene 3 */
+        assert(!k_seq_tool(&d, K_TOOL_SC_TAKE, 0, 0));   /* (nothing played yet) */
+        d.hist[0] = (KChainEntry){4, 3}; d.hist[1] = (KChainEntry){1, 0}; d.hist_n = 2; d.hist_open = 1;
+        assert(k_seq_tool(&d, K_TOOL_SC_TAKE, 0, 0) && k_chain_len(&d) == 2 && d.chain[0].scene == 4 && d.chain[0].bars == 3 && d.chain[1].bars == 1);
+        assert(k_seq_tool(&d, K_TOOL_SC_CLEAR, 0, 0) && k_chain_len(&d) == 0 && k_scene_used(&d, 2));   /* Dynamite, Chain: the scenes kept */
+        assert(k_seq_tool(&d, K_TOOL_UNDO, 0, 0) && k_chain_len(&d) == 2);
+        assert(k_seq_tool(&d, K_TOOL_SC_CLEAR, 1, 0) && k_chain_len(&d) == 0 && !k_scene_used(&d, 2));   /* All: the scenes too */
+        k_open_page(&d, K_PAGE_SONG); d.focused = 0;   /* (the end's column: Delete, Store nothing; Insert there) */
+        assert(!k_seq_tool(&d, K_TOOL_SC_DELETE, 0, 0) && !k_seq_tool(&d, K_TOOL_SC_STORE, 0, 0));
     }
     {   /* SOUND: RANDOM moves the values, UNDO brings them back; COPY / PASTE across tracks of one engine; INIT the defaults */
         KApp e; int v0[K_ENGINE_PARAMS], diff = 0; const KEngine *en;
@@ -308,16 +332,14 @@ int main(void) {
         assert(!h.tools_open && !h.menu_open && h.page == K_PAGE_HOME);   /* (held alone: nothing) */
         k_dispatch(&h, (KAction){K_ACT_SELECT_DELTA, -1, 0, 1970}); assert(h.tools_open && h.page == K_PAGE_MIXER);
     }
-    {   /* SONG's blocks: a scene's column copied onto another, a track's row emptied; UNDO brings it back */
+    {   /* SONG's blocks: an entry copied onto another, one taken out; UNDO brings it back */
         KApp g; int k3;
         k_init(&g);
-        for (k3 = 0; k3 < K_SCENES; k3++) { int t3; for (t3 = 0; t3 < K_TRACKS; t3++) g.song[k3][t3] = (uint8_t)((k3 / 2 + t3) % 4); }   /* (a song: the default is empty) */
-        assert(k_song_block(&g, 0, 1, 0) && k_song_block(&g, 1, 1, 5));
-        for (k3 = 0; k3 < K_TRACKS; k3++) assert(g.song[5][k3] == g.song[0][k3]);
-        assert(!k_song_block(&g, 1, 2, 0));   /* (a column does not paste over a row) */
-        assert(k_song_block(&g, 2, 2, 1));
-        for (k3 = 0; k3 < K_SCENES; k3++) assert(g.song[k3][1] == 4);
-        assert(k_seq_tool(&g, K_TOOL_UNDO, 0, 0) && g.song[0][1] != 4);
+        for (k3 = 0; k3 < 8; k3++) k_chain_insert(&g, k3, k3, 1 + k3 % 3);
+        assert(k_song_block(&g, 0, 1, 0) && k_song_block(&g, 1, 1, 5) && g.chain[5].scene == 0 && g.chain[5].bars == 1);
+        assert(!k_song_block(&g, 1, 2, 0) && !k_song_block(&g, 0, 1, 8));   /* (no rows; past the chain: nothing) */
+        assert(k_song_block(&g, 2, 1, 1) && k_chain_len(&g) == 7 && g.chain[1].scene == 2);
+        assert(k_seq_tool(&g, K_TOOL_UNDO, 0, 0) && k_chain_len(&g) == 8 && g.chain[1].scene == 1);
     }
     {   /* CHANCE: the step in hand's chance (a drum key's last toggled step, the cursor's), or every step's; UNDO; a song keeps them,
          * a song without them (PROB) plays every step; SHIFT takes them round with the notes, CLEAR forgets them */
@@ -327,20 +349,20 @@ int main(void) {
         k_init(&g);
         g.track = 0; g.page = K_PAGE_STEP; g.cur[0] = 5; g.pattern[0] = 1;
         assert(k_chance(&g, 0, 1, 5) == 0 && k_chance_pct(0) == 100 && k_chance_pct(3) == 25);
-        assert(k_seq_tool(&g, K_TOOL_CHANCE, 50, 0) && k_chance(&g, 0, 1, 5) == 2 && g.chance[0][1] == 2u << 10 && !g.chance[0][0]);
+        assert(k_seq_tool(&g, K_TOOL_CHANCE, 50, 0) && k_chance(&g, 0, 1, 5) == 2 && g.chance[0][1] == (uint64_t)2 << 20 && !g.chance[0][0]);
         {   char b[8]; g.tool_x[K_TOOL_CHANCE] = 75; g.tool_y[K_TOOL_CHANCE] = 0;
             k_tool_val_text(&g, K_TOOL_CHANCE, 0, b, sizeof b); assert(!strcmp(b, "75%"));
             k_tool_val_text(&g, K_TOOL_CHANCE, 1, b, sizeof b); assert(!strcmp(b, "6"));   /* (the step in hand, numbered from 1) */
             assert(k_tool_turn(&g, K_TOOL_CHANCE, 0, 1) && g.tool_x[K_TOOL_CHANCE] == 100 && !k_tool_turn(&g, K_TOOL_CHANCE, 0, 1));
             assert(k_tool_set(&g, K_TOOL_CHANCE, 0, 30) && g.tool_x[K_TOOL_CHANCE] == 25); }
         assert(k_seq_tool(&g, K_TOOL_UNDO, 0, 0) && g.chance[0][1] == 0);
-        assert(k_seq_tool(&g, K_TOOL_UNDO, 0, 0) && k_chance(&g, 0, 1, 5) == 2);   /* (redone) */
-        assert(k_seq_tool(&g, K_TOOL_CHANCE, 25, 1) && g.chance[0][1] == 0xFFFFFFFFu);
+        assert(k_hist_redo(&g) && k_chance(&g, 0, 1, 5) == 2);   /* (redone: forward, D7) */
+        assert(k_seq_tool(&g, K_TOOL_CHANCE, 25, 1) && g.chance[0][1] == 0x3333333333333333u);
         k_roll_fill(&g, 0, 1, 0x0001u, 60); k_chance_set(&g, 0, 1, 0, 1); k_chance_set(&g, 0, 1, 1, 0);
         g.chance[0][1] = 1u;   /* (step 0: 75 %) */
-        assert(k_seq_tool(&g, K_TOOL_SHIFT, 2, 0) && g.chance[0][1] == 1u << 4 && k_chance(&g, 0, 1, 2) == 1);
+        assert(k_seq_tool(&g, K_TOOL_SHIFT, 2, 0) && g.chance[0][1] == 1u << 8 && k_chance(&g, 0, 1, 2) == 1);
         len = k_song_save(&g, buf, sizeof buf); assert(len);
-        k_init(&h); assert(k_song_load(&h, buf, len) == K_SONG_OK && h.chance[0][1] == 1u << 4 && !h.chance[0][0] && !h.chance[1][1]);
+        k_init(&h); assert(k_song_load(&h, buf, len) == K_SONG_OK && h.chance[0][1] == 1u << 8 && !h.chance[0][0] && !h.chance[1][1]);
         assert(k_seq_tool(&g, K_TOOL_CLEAR, 0, 0) && g.chance[0][1] == 0);
         len = k_song_save(&g, buf, sizeof buf);   /* (no chance left: no PROB, as a song before) */
         for (size_t q = 0; q + 4 <= len; q++) assert(memcmp(buf + q, "PROB", 4));

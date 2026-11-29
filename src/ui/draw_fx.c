@@ -62,7 +62,7 @@ static void pic_fx_wide(KApp *a)
         {   const KLayout *L = k_effect_layout(type, k_screen_kind(cv.w, cv.h));
             if (L) {   /* the effect's own table in the unit's controls' room (every control its target) */
                 plug_fx = slot; plug_fx_lit = 1;
-                plug_layout(a, L, (KRect){x0 + 12, ky, w - 24, pic.y + pic.h - 8 - ky}, 0);
+                plug_layout_natural(a, L, (KRect){x0 + 12, ky, w - 24, pic.y + pic.h - 8 - ky}, 0);
                 plug_fx = -1;
                 continue;
             }
@@ -118,10 +118,16 @@ void pic_fx(KApp *a)
                                                                          * longest name, TREMOLO, fits beside the knobs) */
         if (on) { const int ti = fx_type_item(a, slot); if (ti >= 0) k_set_bounds(a, K_NODE_PARAM, ti, (KRect){gx - 4, gy, xbase - gx, g_text_h(nf) + 12}); }   /* (the effect: its name) */
         if (!type) {   /* an empty insert in hand: how to put one in (, a balloon in the slot) */
-            if (on) {   /* the key that does it on its cushion (as the tools' OCT+), then what it does: the FM-1's ALGORITHM, a keyboard's
-                                                 * , and ., a pad's A held + < >; a pointer has the < > beside the name already */
+            if (on) {   /* the key that does it on its cushion (as the tools' SAVE), then what it does: the FM-1's ALGORITHM, a keyboard's
+                                                 * b and n, a pad's A held + < >; a pointer has the < > beside the name already */
+#ifdef KREISEL_BITMAP_FONT   /* (the FM-1's image as it was: its ALGORITHM is drawn there) */
                 const char *k1 = algo ? "ALGORITHM" : (prof->input & K_IN_KEYBOARD) ? "," : (prof->input & K_IN_PAD) ? "A" : 0;
                 const char *k2 = algo ? 0 : (prof->input & K_IN_KEYBOARD) ? "." : (prof->input & K_IN_PAD) ? "< >" : 0;
+#else
+                const char *k1 = algo ? "ALGORITHM" : (prof->input & K_IN_KEYBOARD) ? "B" : (prof->input & K_IN_PAD) ? "A" : 0;   /* (a keyboard:
+                                                 * b n, as , . without Fn, 2026-11-20) */
+                const char *k2 = algo ? 0 : (prof->input & K_IN_KEYBOARD) ? "N" : (prof->input & K_IN_PAD) ? "< >" : 0;
+#endif
                 if (k1) {
                     const int w = keycap_w(k1) + (k2 ? 4 + keycap_w(k2) : 0) + 6 + g_text_w(GF_S, "Insert");
                     int kx = pic.x + pic.w - w - 10;

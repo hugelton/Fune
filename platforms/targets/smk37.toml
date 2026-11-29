@@ -16,13 +16,20 @@ sources = ["platforms/fm1hw/fm1_rt.c"]
 [build.defines]
 KREISEL_PX16 = ""                  # the canvas in RGB565, as the panel: half the memory
 K_FX_POOL_BYTES = "40960"          # as the FM-1's (fm1.toml)
+K_UNDO = "32"                      # the undo history's entries (D7: 256 B)
+K_PLUGIN_SLOTS = "8"                # the synth plugins beside the built-in engines (KApp.eng_mem: 8 x 4 tracks x the parameters); 16 elsewhere
 K_SYS_VOICES = "16"
 PD_DLY_MAX_SAMPLES = "12000u"
+PD_DLY_DECIM = "2"                 # the line at half rate: 0.54 s in the same 24 KB (a thinner echo)
+PD_ROOM_DECIM = "2"                # the room (BUS 1, REV) at half rate: its lines in 6.0 KB (the old one's 8 KB; a darker top)
+PD_ROOM_LITE = "1"                 # and three combs, one all-pass a side (the CPU: +5 % at most for the DSP brush-up's area A)
 KREISEL_CURVE_W = "232"
 KREISEL_CURVE_H = "120"
 KREISEL_NO_LIBM = ""
 KREISEL_BITMAP_FONT = ""
 K_MUL_OUTLINE = "1"
+K_DRUM_SMP_CUBIC = "0"             # the drum samples read with a line between points (the cubic: drum_kreisel.c, desktop)
+K_DRUM_METAL_OS2 = "0"             # the drum metal's drive at the plain rate (x2 on the desktop: drum_kreisel.c)
 K_FM1_PLUG_RAM = "8u"              # no outside plugins in the Alpha (an empty region): their RAM pool is not needed
 
 # The controls, as the board layer and the panel file map them (the tables: SMK_BTN_AS_FM1, SMK_ENC_AS_FM1 in

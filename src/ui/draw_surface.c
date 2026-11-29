@@ -20,10 +20,12 @@
  * back when it closes. Each finger keeps what it holds (up to 10). The first finger on the page goes to ui_touch.
  * Not built for the FM-1 (no touch: KREISEL_BITMAP_FONT). */
 #include "draw_int.h"
+#include "draw_livefx.h"
+#include "kreisel_link.h"
 #ifndef KREISEL_BITMAP_FONT
 
 enum { F_KEYS, F_PADS, F_MACROS, F_PAD, F_COUNT };
-enum { G_NONE, G_PAGE, G_KEY, G_LANE, G_BEND, G_MOD, G_MACRO, G_REPEAT, G_VEL };
+enum { G_NONE, G_PAGE, G_KEY, G_LANE, G_BEND, G_MOD, G_MACRO, G_REPEAT, G_VEL, G_STEP };   /* G_STEP: a step held (a long press on STEP or DRUM) */
 enum { B_PLAY, B_REC, B_PATTERN, B_MENU, B_TOOLS, B_SAVE, B_OCTDN, B_OCTUP, B_TAB0, B_PAD_UP = B_TAB0 + F_COUNT, B_PAD_DOWN, B_PAD_LEFT,
        B_PAD_RIGHT, B_PAD_OK, B_PAD_BACK, B_PAD_INC, B_PAD_DEC, B_COUNT };
 #define FINGERS 10
@@ -37,7 +39,7 @@ static int SW_, SH_, panel_h, sf_open = 1, sf_up = 1, sf_face = F_KEYS, auto_pad
 static uint32_t slide_t0, slide_ms;   /* (the slide: when it began; 0 none) */
 static int slide_from, slide_to;      /* (its height, from and to, in units) */
 static KRect side_r, vel_r, page_box, shown_r, bar_r, panel_r, sf_content, sf_btn[B_COUNT], bend_r, mod_r, keys_r;
-static struct { int id, grab, a, y0, x0, v0; uint32_t next; } fg[FINGERS];
+static struct { int id, grab, a, y0, x0, v0, sx, sy; uint32_t next, t0; } fg[FINGERS];   /* (sx, sy, t0: where and when a page finger went down) */
 static int page_finger = -1, sf_relayout, fg_ready;
 int ui_surface_relayout(void) { const int r = sf_relayout; sf_relayout = 0; return r; }   /* (0 now: the page is never laid out again for a panel, it is shown smaller) */
 
@@ -56,7 +58,7 @@ static void sf_place(void)   /* the bar's buttons, and the panel's parts at its 
     x = panel_r.x + 10; y = panel_r.y + 10; ch = panel_h - 20; cw = panel_r.w - 20;
     {   /* the buttons in one column at the panel's right: play, rec, the next pattern, the page list, the tools, save */
         static const int ORDER[6] = {B_PLAY, B_REC, B_PATTERN, B_MENU, B_TOOLS, B_SAVE};
-        const int bw = 34, bh = (ch - 5 * 3) / 6;
+        const int bw = 64, bh = (ch - 5 * 3) / 6;   /* (wide enough for Pat A and a word by each icon: W3) */
         for (i = 0; i < 6; i++) sf_btn[ORDER[i]] = rr(x + cw - bw, y + i * (bh + 3), bw, bh);
         cw -= bw + 10;
     }
@@ -150,6 +152,9 @@ static int key_at(const KApp *a, int x, int y, int *vel)
 }
 static int held_note(int note) { int i; if (note >= 0 && note < 128 && key_down[note]) return 1; for (i = 0; i < FINGERS; i++) if (fg[i].grab == G_KEY && fg[i].a == note) return 1; return 0; }
 static int held_lane(int l) { int i; for (i = 0; i < FINGERS; i++) if (fg[i].grab == G_LANE && fg[i].a == l) return 1; return 0; }
+/* lit: held here, or played on the linked FM-1 (k_link_show: drawn only; a key held on both stays lit until both let go) */
+static int lit_note(int note) { return held_note(note) || k_link_shown_note(note); }
+static int lit_lane(int l) { return held_lane(l) || k_link_shown_lane(l); }
 static KRect pad_r(int l) { const int w = (sf_content.w - 3 * 8) / 4, h = (sf_content.h - 8) / 2; return rr(sf_content.x + (l % 4) * (w + 8), sf_content.y + (l / 4) * (h + 8), w, h); }
 static KRect macro_r(int i) { const int h = (sf_content.h - 3 * 8) / 4; return rr(sf_content.x, sf_content.y + i * (h + 8), sf_content.w, h); }
 
@@ -208,12 +213,24 @@ static void draw_btn(const KApp *a, int b)
         case B_PLAY: g_icon(&scv, cx - 7, cy - 7, 14, a->playing ? GI_STOP : GI_PLAY, th.text); break;   /* (what it does: stopped ▶, playing ■) */
         case B_REC: g_icon(&scv, cx - 7, cy - 7, 14, GI_RECORD, on ? th.text : th.rec); break;
         case B_PATTERN: {   /* the track's pattern, A .. D: pressed, the next */
-            char t[2] = {(char)('A' + (a->pattern[a->track] & 3)), 0};
+            char t[8];
+            snprintf(t, sizeof t, "Pat %c", 'A' + (a->pattern[a->track] & 3));
             g_text_box(&scv, r.x, r.y, r.w, r.h, GF_S, t, th.text, 0);
             break; }
-        case B_MENU: g_icon(&scv, cx - 7, cy - 7, 14, GI_MENU, th.text); break;
-        case B_TOOLS: g_icon(&scv, cx - 7, cy - 7, 14, GI_T_TOOLS, th.text); break;
-        case B_SAVE: g_icon(&scv, cx - 7, cy - 7, 14, GI_SAVE, th.text); break;
+        case B_MENU: case B_TOOLS: case B_SAVE: {
+            const GIcon ic = b == B_MENU ? GI_MENU : b == B_TOOLS ? GI_T_TOOLS : GI_SAVE;
+            const char *w = b == B_MENU ? "Pages" : b == B_TOOLS ? "Tools" : "Save";
+            const int th_ = g_text_h(GF_S);
+            if (r.h >= 14 + th_ + 4) {   /* (W3: a word under the icon where it fits, else beside it) */
+                const int top = r.y + (r.h - 14 - 1 - th_) / 2;
+                g_icon(&scv, cx - 7, top, 14, ic, th.text);
+                g_text_box(&scv, r.x, top + 15, r.w, th_, GF_S, w, th.mid, 0);
+            } else {
+                const int tw = 14 + 4 + g_text_w(GF_S, w), x0 = r.x + (r.w - tw) / 2;
+                g_icon(&scv, x0, cy - 7, 14, ic, th.text);
+                g_text_box(&scv, x0 + 18, r.y, r.w - (x0 + 18 - r.x), r.h, GF_S, w, th.text, -1);
+            }
+            break; }
         default: break;
         }
         return;
@@ -243,6 +260,24 @@ static void strip(KRect r, const char *name, int v, int lo, int hi, uint32_t col
 }
 #define SF_BLUE 0x3D8BFFu
 #define SF_ORANGE 0xF5A04Au
+/* SCL's QNT on: a key in the scale (1) or its root (2) or neither (0), as the FM-1's key LEDs (k_key_scale): the key's own note, whatever the octave */
+static int note_scale(const KApp *a, int note)
+{
+    const int t = a->track;
+    const KVal *s;
+    int n;
+    if (k_is_drum(a, t) || (a->page == K_PAGE_STEP || a->page == K_PAGE_DRUM)) return 0;
+    s = a->params[t][K_PAGE_SCL];
+    if (s[2] == K_QNT_OFF) return 0;
+    n = note - 12 * a->octave;
+    if (s[2] == K_QNT_WHITE) {
+        if ((n = k_scale_map(K_QNT_WHITE, s[0], s[1], 0, n, 0)) < 0) return 0;
+    } else {
+        n += s[3];
+        if (!((k_scale_masks[s[1] & 15] >> ((n - s[0] + 1200) % 12)) & 1u)) return 0;
+    }
+    return (n - s[0] + 1200) % 12 == 0 ? 2 : 1;
+}
 static void draw_keys(const KApp *a)
 {
     const int n = nwhite();
@@ -255,14 +290,22 @@ static void draw_keys(const KApp *a)
         g_text_box(&scv, l.x + l.w, l.y, r.x - l.x - l.w, l.h, GF_S, o, th.text, 0);
     }
     strip(vel_r, "Vel", sf_vel, 0, 127, SF_BLUE, sf_vel);
-    strip(mod_r, "Mod", mod_v, 0, 127, SF_ORANGE, mod_v);
-    strip(bend_r, "Bend", a->bend[a->track], -8192, 8191, SF_BLUE, -1);
+    {   /* (the linked FM-1's wheels while they are off rest, unless a finger holds the strip here) */
+        int j, mv = mod_v, bv = a->bend[a->track], hm = 0, hb = 0;
+        for (j = 0; j < FINGERS; j++) { if (fg[j].grab == G_MOD) hm = 1; if (fg[j].grab == G_BEND) hb = 1; }
+        if (!hm && k_link_shown_mod() >= 0) mv = k_link_shown_mod();
+        if (!hb && k_link_shown_bend() >= 0) bv = k_link_shown_bend() - 8192;
+        strip(mod_r, "Mod", mv, 0, 127, SF_ORANGE, mv);
+        strip(bend_r, "Bend", bv, -8192, 8191, SF_BLUE, -1);
+    }
     g_fill(&scv, keys_r.x - 2, keys_r.y - 2, keys_r.w + 3, keys_r.h + 4, k_mix(th.bg, 0x000000, 50));   /* (the keys' bed: square) */
     for (i = 0; i < n; i++) {   /* the white keys: light grey, a hair apart, the track's colour while held */
         const KRect r = white_r(i);
         const int note = key_base(a) + (i / 7) * 12 + WHITE[i % 7], k = typed_key(a, note);
-        g_rrect(&scv, r.x, r.y, r.w, r.h, 3, held_note(note) ? k_mix(white, hue, 65) : white);
-        g_fill(&scv, r.x, r.y, r.w, 4, held_note(note) ? k_mix(white, hue, 65) : white);   /* (its top square) */
+        const int sc = note_scale(a, note);   /* (in the scale: a tint of the track's colour, the root a deeper one) */
+        const uint32_t face = lit_note(note) ? k_mix(white, hue, 65) : sc == 2 ? k_mix(white, hue, 42) : sc == 1 ? k_mix(white, hue, 18) : white;
+        g_rrect(&scv, r.x, r.y, r.w, r.h, 3, face);
+        g_fill(&scv, r.x, r.y, r.w, 4, face);   /* (its top square) */
         if (note % 12 == 0) {   /* every C its name at its foot (C3 at octave 0) */
             char o[6];
             snprintf(o, sizeof o, "C%d", note / 12 - 1);
@@ -277,11 +320,12 @@ static void draw_keys(const KApp *a)
         if (BLACK_AFTER[i % 7] && i + 1 < n) {   /* the black keys: dark, a lighter rim, its computer key at its foot */
             const KRect r = black_r(i);
             const int note = key_base(a) + (i / 7) * 12 + WHITE[i % 7] + 1, k = typed_key(a, note);
-            const uint32_t c = held_note(note) ? hue : 0x1C1C1E;
+            const int sc = note_scale(a, note);   /* (a black key in the scale: its face the colour, dim; the root brighter) */
+            const uint32_t c = lit_note(note) ? hue : sc == 2 ? k_mix(0x1C1C1E, hue, 55) : sc == 1 ? k_mix(0x1C1C1E, hue, 28) : 0x1C1C1E;
             g_rrect(&scv, r.x, r.y, r.w, r.h, 3, 0x050505);
-            g_rrect(&scv, r.x + 1, r.y, r.w - 2, r.h - 2, 2, held_note(note) ? hue : 0x3A3A3C);
+            g_rrect(&scv, r.x + 1, r.y, r.w - 2, r.h - 2, 2, lit_note(note) ? hue : 0x3A3A3C);
             g_rrect(&scv, r.x + 2, r.y, r.w - 4, r.h - 5, 2, c);
-            g_fill(&scv, r.x, r.y, r.w, 3, 0x050505); g_fill(&scv, r.x + 1, r.y, r.w - 2, 3, held_note(note) ? hue : 0x3A3A3C);
+            g_fill(&scv, r.x, r.y, r.w, 3, 0x050505); g_fill(&scv, r.x + 1, r.y, r.w - 2, 3, lit_note(note) ? hue : 0x3A3A3C);
             g_fill(&scv, r.x + 2, r.y, r.w - 4, 3, c);   /* (the top square) */
             if (k) {
                 char l[2] = {(char)(k >= 'a' && k <= 'z' ? k - 32 : k), 0};
@@ -297,8 +341,9 @@ static void draw_pads(const KApp *a)
     for (l = 0; l < K_LANES; l++) {
         const KRect r = pad_r(l);
         const int piece = a->lane_p[a->track][l][0], here = l == a->cur_lane[a->track];
-        g_rrect(&scv, r.x, r.y, r.w, r.h, 8, held_lane(l) ? hue : here ? k_mix(th.bg, th.text, 20) : k_mix(th.bg, th.text, 13));   /* (as Logic's pads: grey) */
-        g_text_box(&scv, r.x + 8, r.y + 4, r.w - 12, 16, GF_S, k_audio_drum_piece(piece), held_lane(l) ? th.bg : here ? th.text : th.mid, -1);
+        const int muted = (a->lane_mute[a->track] >> l) & 1;   /* (a lane muted by SEQ held + its pad: darker, its name faint) */
+        g_rrect(&scv, r.x, r.y, r.w, r.h, 8, lit_lane(l) ? hue : muted ? k_mix(th.bg, th.text, 5) : here ? k_mix(th.bg, th.text, 20) : k_mix(th.bg, th.text, 13));   /* (as Logic's pads: grey) */
+        g_text_box(&scv, r.x + 8, r.y + 4, r.w - 12, 16, GF_S, k_audio_drum_piece(piece), lit_lane(l) ? th.bg : muted ? th.dim : here ? th.text : th.mid, -1);
     }
 }
 static void draw_macros(KApp *a)
@@ -362,6 +407,23 @@ const GCanvas *ui_surface_frame(KApp *a, uint32_t now)
     const GCanvas *pg = ui_draw_canvas();
     int i, y;
     if (!scv.px) return pg;
+    for (i = 0; i < FINGERS; i++) {   /* a page finger pressed on a step of STEP or DRUM and still: the step held (the FM-1's key held), the knobs work on it alone;
+                                       * its tap on going down is taken back (the release switches the step if nothing was turned, as the key does) */
+        const int dx = fg[i].x0 - fg[i].sx, dy = fg[i].y0 - fg[i].sy;
+        int hit;
+        if (fg[i].grab != G_PAGE || fg[i].a || (uint32_t)(now - fg[i].t0) < 350u || dx * dx + dy * dy > 100) continue;
+        if (!((a->page == K_PAGE_STEP && !k_is_drum(a, a->track)) || (a->page == K_PAGE_DRUM && k_is_drum(a, a->track))) ||
+            a->menu_open || a->settings_open || a->save_open || a->save_ask || a->tools_open || a->name_open || a->rows_view || a->hold_step >= 0) { fg[i].a = 1; continue; }
+        hit = k_hit_focus(a, fg[i].x0, fg[i].y0);
+        if (hit < 0 || a->focus[hit].kind != K_NODE_STEP) { fg[i].a = 1; continue; }
+        {   const int ix = a->focus[hit].index;
+            ui_tap(a, fg[i].x0, fg[i].y0, now);   /* (the same tap again: the step as it was) */
+            ui_touch_cancel(); page_finger = -1;
+            if (a->page == K_PAGE_DRUM) k_dispatch(a, (KAction){K_ACT_LANE_SELECT, ix / K_STEPS, 0, now});
+            fg[i].grab = G_STEP; fg[i].a = ix % K_STEPS;
+            k_dispatch(a, (KAction){K_ACT_STEP_HOLD, fg[i].a, 1, now});
+        }
+    }
     if (a->track != last_track) {   /* another track: its kind's face (a drum track Pads, a synth Keys), unless the pad is up */
         if (!auto_pad) sf_face = k_is_drum(a, a->track) ? F_PADS : F_KEYS;   /* (a drum track the pads, any other the keys) */
         last_track = a->track;
@@ -429,6 +491,7 @@ static void sf_release(KApp *a, int i, uint32_t ms)
     case G_LANE: k_lane_hit(a, fg[i].a, 0); break;
     case G_BEND: k_bend_in(a, 8192); break;   /* (back to the middle) */
     case G_PAGE: ui_touch(a, 2, fg[i].x0, fg[i].y0, ms); page_finger = -1; break;
+    case G_STEP: k_dispatch(a, (KAction){K_ACT_STEP_HOLD, fg[i].a, 0, ms}); break;   /* (let go: the step switched if nothing was turned) */
     default: break;
     }
     fg[i].grab = G_NONE; fg[i].id = -1;
@@ -439,7 +502,7 @@ static void press_button(KApp *a, int b, uint32_t ms)
     switch (b) {
     case B_PLAY: k_dispatch(a, (KAction){K_ACT_PLAY, 0, 0, ms}); break;
     case B_REC: k_dispatch(a, (KAction){K_ACT_REC, 0, 0, ms}); break;
-    case B_PATTERN: k_pattern_set(a, a->track, (a->pattern[a->track] + 1) & 3); break;   /* (the track in hand's next pattern, A after D) */
+    case B_PATTERN: k_pattern_ask(a, a->track, ((a->pat_next[a->track] ? a->pat_next[a->track] - 1 : a->pattern[a->track]) + 1) & 3); break;   /* (the track in hand's next pattern, A after D) */
     case B_MENU: k_dispatch(a, (KAction){K_ACT_PAGE_MENU, 0, 0, ms}); break;
     case B_TOOLS: k_dispatch(a, (KAction){K_ACT_TOOLS, 0, 0, ms}); break;
     case B_SAVE: k_dispatch(a, (KAction){K_ACT_SAVE, 0, 0, ms}); break;
@@ -470,9 +533,22 @@ static void page_xy(int x, int y, int *px, int *py)
     *px = shown_r.w > 0 ? (x - shown_r.x) * page_box.w / shown_r.w : x;
     *py = shown_r.h > 0 ? (y - shown_r.y) * page_box.h / shown_r.h : y;
 }
+const char *ui_surface_tip(KApp *a, int x, int y)
+{
+    int b, px, py;
+    for (b = 0; b < B_COUNT; b++) if (btn_live(b) && sf_in(sf_btn[b], x, y)) {
+        const char *t = b == B_PLAY ? k_tip_named("play") : b == B_REC ? k_tip_named("rec") : b == B_PATTERN ? k_tip_named("pattern") : b == B_MENU ? k_tip_named("menu") :
+                        b == B_TOOLS ? k_tip_named("tools") : b == B_SAVE ? k_tip_named("save") : 0;
+        return t ? t : "";
+    }
+    if (!sf_in(shown_r, x, y)) return "";
+    page_xy(x, y, &px, &py);
+    return ui_tip_at(a, px, py);
+}
 void ui_finger(KApp *a, int id, int phase, int x, int y, uint32_t ms)
 {
     int i, b;
+    if (ui_livefx_finger(a, id, phase, x, y, ms)) return;   /* the Live page's pad and buttons (draw_livefx.c) */
     if (phase == 0) {
         if ((i = sf_finger(id, 1)) < 0) return;
         fg[i].x0 = x; fg[i].y0 = y;
@@ -496,6 +572,11 @@ void ui_finger(KApp *a, int id, int phase, int x, int y, uint32_t ms)
                 for (n = 0; n < K_LANES; n++)
                     if (sf_in(pad_r(n), x, y)) {
                         const KRect r = pad_r(n);
+                        if (a->group_held == K_GROUP_PATTERN) {   /* SEQ held + a pad: that lane muted / back (the FM-1's SEQ held + a black key) */
+                            k_dispatch(a, (KAction){K_ACT_KEY, K_STEPS + n, 1, ms});
+                            fg[i].grab = G_NONE; fg[i].id = -1;
+                            return;
+                        }
                         fg[i].grab = G_LANE; fg[i].a = n;
                         k_lane_hit(a, n, sf_desk ? sf_vel : 40 + (y - r.y) * 87 / (r.h ? r.h : 1));
                         return;
@@ -506,9 +587,17 @@ void ui_finger(KApp *a, int id, int phase, int x, int y, uint32_t ms)
             fg[i].grab = G_NONE; fg[i].id = -1;   /* (the surface's ground: nothing) */
             return;
         }
+        if (ui_popup_open() && sf_in(shown_r, x, y)) {   /* a list up (a touch opened it: the engine's name): a row, or anywhere else closes it */
+            int px, py;
+            page_xy(x, y, &px, &py);
+            ui_popup_click(a, px, py, ms);
+            fg[i].grab = G_NONE; fg[i].id = -1;
+            return;
+        }
         if (sf_in(shown_r, x, y) && page_finger < 0) {
             fg[i].grab = G_PAGE; page_finger = id;
             page_xy(x, y, &fg[i].x0, &fg[i].y0);
+            fg[i].sx = fg[i].x0; fg[i].sy = fg[i].y0; fg[i].t0 = ms; fg[i].a = 0;
             ui_touch(a, 0, fg[i].x0, fg[i].y0, ms);
             return;
         }
@@ -549,6 +638,7 @@ void ui_finger(KApp *a, int id, int phase, int x, int y, uint32_t ms)
     }
 }
 #else
+const char *ui_surface_tip(KApp *a, int x, int y) { (void)a; (void)x; (void)y; return ""; }
 int ui_surface_velocity(void) { return 100; }
 void ui_surface_velocity_delta(int d) { (void)d; }
 void ui_surface_set_desktop(int on) { (void)on; }

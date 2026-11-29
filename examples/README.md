@@ -1,15 +1,7 @@
-# Demo songs
+# Example songs
 
-- **MURIYA** (`muriya.json`, `muriya.krs`): the demo song in the firmware and the desktop builds (`src/kreisel_demo.c`). The owner's MIDI sketch (`midi/Muriya.mid`, six parts) arranged for four tracks by `tools/midi_to_score.py`: Retro synth bass, Phase pad, Digital piano, Trio lead; 98 BPM, 96 scenes.
-- **COLDWIRE** (`coldwire.json`, `coldwire.krs`): the earlier demo, below.
-
-To rebuild MURIYA from the MIDI file (needs `mido`), then the song and its C copy:
-
-```sh
-python3 tools/midi_to_score.py
-python3 tools/make_demo_song.py
-python3 tools/make_demo_song.py --check
-```
+No song is built into Fune: it starts with an empty song (2026-11-22). **COLDWIRE** (`coldwire.json`, `coldwire.krs`) is an
+example to open; the tests play a copy of it (`tests/fixtures/coldwire.krs`).
 
 ## COLDWIRE — original electro demo for Kreisel
 
@@ -23,7 +15,7 @@ A small original four-track sketch drawing on early-1980s electro and sequenced 
 
 The four tracks peak within 2 dB of each other (about -13 dB each, -7 dB together); the kick and the bass stay in the middle.
 
-Patterns A–D contain variations for the synth tracks. The eight SONG rows suggest an arrangement, but **the current audio transport only loops each track's currently selected pattern**; it does not automatically advance SONG scenes. Change patterns manually to hear the variations. DRUM lanes currently have a single step mask shared across patterns.
+Patterns A–D contain variations for the synth tracks. The score's 36 bars become 11 scenes and a chain of 12 entries: PLAY on SONG plays the arrangement; GLO held + a white key launches a scene by hand.
 
 ### Load on the desktop SDL build
 
@@ -42,10 +34,10 @@ Launch Kreisel normally, then select SONG slot 6 in SAVE > LOAD (or let RESTORE 
 
 That loads it and keeps it in song slot 1 (any of 1..6).
 
-To edit the score, change `examples/coldwire.json` (a track's `level`, `pan`, `send1` / `send2` to the buses, `env1` / `env2`, its `params` and `patterns`, or a drum track's `lanes`; the song's `bus1` / `bus2` settings, `null` for a default), then from the repository root run (the C copy goes elsewhere, so the firmware keeps MURIYA):
+To edit the score, change `examples/coldwire.json` (a track's `level`, `pan`, `send1` / `send2` to the buses, `env1` / `env2`, its `params` and `patterns`, or a drum track's `lanes`; the song's `bus1` / `bus2` settings, `null` for a default), then from the repository root run (then copy it to `tests/fixtures/` only if the tests should play the new one):
 
 ```sh
-python3 tools/make_demo_song.py examples/coldwire.json examples/coldwire.krs --c /tmp/coldwire.c
+python3 tools/make_song.py examples/coldwire.json examples/coldwire.krs
 ```
 
 The generator has no dependencies beyond Python's standard library. The checked-in binary is playable directly and the JSON is the editable source.

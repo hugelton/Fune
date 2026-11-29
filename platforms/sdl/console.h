@@ -8,7 +8,9 @@
  * time, a line a command, a line a reply. The commands the FM-1's have for driving it:
  *   stat                 page, track, playing, step, scene, bpm (key=value)
  *   ver, slots           the version; the song slots s1..s6 (NAME, '_' for a space, '*' unnamed, '-' empty)
- *   load N | demo        a song slot, or the built-in demo song (MURIYA)
+ *   load N               a song slot
+ *   songput N / songdata HEX / songload   a song file from the computer (N bytes, then hex, ~24 bytes a line; refused: the
+ *                        app as it was), unsaved: the demo video's song, which is not in Fune (fm1_demo.py --song FILE)
  *   page N|NAME, track N, play, btn NAME, knob K D, note N VEL, key ID down|up   as the FM-1's panel and keys
  * Nothing that writes (save, erase) is there. */
 #include <stdint.h>

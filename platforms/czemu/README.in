@@ -30,7 +30,7 @@ Keys (click the keys on the picture, or type on your keyboard)
   , .              ALGORITHM: the pattern on SEQ, the engine, the effect, the settings' tabs
   r REC   s SAVE   g settings   u undo   t tools   o p presets   [ ] octave
   On the mixer (HOME): left / right the track, up / down its control.
-  SAVE: stop playback first ("Stop to save"). The song saved last opens at the next start.
+  SAVE while playing is written at the stop (SAVE again: cancelled). The song saved last opens at the next start.
 
 Files
   Songs, presets and settings are kept in @DATA@

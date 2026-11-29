@@ -21,13 +21,15 @@ static void kanalog_note_on(track_t *t, voice_t *v)
     if (!v->s[2])
         v->s[2] = 0x2345671 + (int32_t)v->age;        /* noise state */
     v->s[4] = t->glide_last ? t->glide_last : INT32_MIN;   /* glide: from the last note's pitch (1/16 st << 8), or none yet */
+    v->s[5] = 0;                                      /* a sync's correction still due on OSC 2's next sample */
+    v->s[6] = 0;                                      /* the last block's cutoff + 1 (the filter's ramp: none yet) */
 }
 
 static inline int32_t kanalog_wave(uint32_t w, uint32_t ph, uint32_t inc, uint32_t pw)
 {
     switch (w) {
     case 1: return osc_pulse(ph, inc, 0x80000000u);
-    case 2: return osc_tri(ph);
+    case 2: return osc_tri_bl(ph, inc);
     case 3: return osc_sine(ph);
     case 4: case 5: case 6: return osc_pulse(ph, inc, pw + (w - 4u) * 0x20000000u);   /* 12.5, 25, 37.5 % (+ SHAPE) */
     default: return osc_saw(ph, inc);
@@ -53,15 +55,17 @@ static void kanalog_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, con
     const int32_t l1 = clamp(p[P_E5], 0, 127) * 193, l2 = clamp(p[P_E7], 0, 127) * 193;   /* Q15, 0.75 at 127: both full drive the filter's knee */
     const int32_t nz = clamp(p[P_E10], 0, 127) * 200, sub = clamp(p[P_E8], 0, 127) * 193, subp = clamp(p[P_E9], 0, 2);
     const int32_t ncol = 32767 - clamp(p[P_E11], 0, 127) * 250;   /* the noise's one-pole: 32767 white .. ~1000 dark */
-    const int32_t drv = clamp(p[P_E14], 0, 127), drive = 32768 + drv * 512, res = clamp(p[P_E13], 0, 127);
+    const int32_t drv = clamp(p[P_E14], 0, 127), drive = 32768 + drv_amt(drv) * 512, res = clamp(p[P_E13], 0, 127);
     const uint32_t ft = (uint32_t)clamp(p[P_E16], 0, 2);
-    const int32_t fk = 8192 - res * 7600 / 127, lev = clamp(p[P_E18], 0, 127) * 258, vs = clamp(p[P_E19], 0, 127);
-    int32_t cut = (clamp(p[P_E12], 0, 127) << 8) + m->cutoff + (clamp(p[P_E15], 0, 127) * (v->pitch16 - 60 * 16) >> 4);
+    const int32_t fk = res_k(res, 87 << 8), lev = clamp(p[P_E18], 0, 127) * 258, vs = clamp(p[P_E19], 0, 127);
+    int32_t cut = (clamp(p[P_E12], 0, 127) << 8) + m->cutoff + ktr_cut(p[P_E15], v->pitch16);
     int32_t pwd = (int32_t)((uint32_t)(m->shape - (64 << 8)) << 15);   /* SHAPE: the pulses' width */
     uint32_t inc1 = m->inc, inc0, inc2, pw, ph0 = v->ph[0], ph1 = v->ph[1], ph2 = v->ph[2], i, isub;
-    int32_t ic1 = v->s[0], ic2 = v->s[1], nst = v->s[2], nlp = v->s[3], velc;
+    int32_t ic1 = v->s[0], ic2 = v->s[1], nst = v->s[2], nlp = v->s[3], sp = v->s[5], velc, fn = m->fine;
     if (nlp > 32767 || nlp < -32768) nlp = 0;   /* (the slot another engine left: the noise's low-pass starts quiet) */
     tsvf_t flt;
+    tsvf_ramp_t fr;
+    int rmp;
     {   /* glide: the pitch moves from the last note's to this one's, slower as GLIDE rises (127: about a second and a half) */
         const int32_t g = clamp(p[P_E1], 0, 127), target = m->pitch16 * 256;
         int32_t cur = v->s[4] == INT32_MIN || !g ? target : v->s[4];
@@ -71,44 +75,57 @@ static void kanalog_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, con
         /* DTN spreads the two either way, half each (OSC 1 down, OSC 2 up): the pitch heard stays on the note (
          * all of it on OSC 2 sat the sound sharp, ~+25 ct at DTN 20) */
         const int32_t p16 = cur != target ? clamp(cur >> 8, 0, 2047) : m->pitch16;
+        if (cur != target) fn += ((cur & 255) * 15) >> 8;   /* (the glide's part of a 1/16 semitone, as fine: in 1/16 steps a slow glide stepped) */
         if (cur != target) {   /* inc0: the note itself (the sub's, which stays on it) */
             inc0 = pitch_inc((uint32_t)p16);
-            if (m->fine) inc0 += (uint32_t)((int32_t)(inc0 >> 12) * m->fine);
+            if (fn) inc0 += (uint32_t)((int32_t)(inc0 >> 12) * fn);
         } else inc0 = m->inc;
         if (cur != target || det) {
             inc1 = det ? cents_inc(p16, -(det / 2), 0) : pitch_inc((uint32_t)p16);
-            if (m->fine) inc1 += (uint32_t)((int32_t)(inc1 >> 12) * m->fine);
+            if (fn) inc1 += (uint32_t)((int32_t)(inc1 >> 12) * fn);
         }
         inc2 = cents_inc(clamp(p16 + semi * 16, 0, 2047), det - det / 2, 0);
     }
-    if (m->fine) inc2 += (uint32_t)((int32_t)(inc2 >> 12) * m->fine);
+    if (fn) inc2 += (uint32_t)((int32_t)(inc2 >> 12) * fn);
     pwd = clamp(pwd, -0x0C000000, 0x50000000);   /* (12.5 % + it stays a pulse) */
     pw = 0x20000000u + (uint32_t)pwd;            /* P12's width; P25, P37 a quarter turn more each */
     isub = subp == 0 ? inc0 >> 2 : subp == 1 ? inc0 >> 1 : inc0 << 1;   /* SUBP: two octaves under, one under, one over */
     /* velocity: the host plays the voice as hard as its note (vel / 127); VEL 127 keeps that, 0 brings every note to full */
     velc = v->vel ? (int32_t)((((127 - vs) * 127 + vs * (int32_t)v->vel) << 12) / (127 * (int32_t)v->vel)) : 4096;   /* Q12 */
-    tsvf_coef(&flt, cut, res);
+    tsvf_coef_k(&flt, cut, fk);
+    rmp = n == CTL && tsvf_ramp(&fr, &flt, cut, fk, &v->s[6]);   /* (the cutoff moved: its coefficients ramp across the block) */
     for (i = 0; i < n; i++) {
-        int32_t s = mulq15(kanalog_wave(w1, ph0, inc1, pw), l1) + mulq15(kanalog_wave(w2, ph1, inc2, pw), l2);
+        if (rmp) tsvf_ramp_step(&fr, &flt);
+        /* OSC 2 just after a sync: its plain value and the jump's correction (its own edge test would take the restart for a wrap) */
+        int32_t o2 = sp ? kanalog_wave(w2, ph1, 0, pw) + sp : kanalog_wave(w2, ph1, inc2, pw);
+        int32_t s;
         uint32_t nx = ph0 + inc1;
+        sp = 0;
+        if (sync && nx < ph0) {   /* OSC 1 wraps before the next sample: OSC 2 restarts with it, at the same fraction of a sample */
+            const int32_t u = sync_frac(nx, inc1);
+            const uint32_t pj = ph1 + k_umulsh(inc2, (uint32_t)(32768 - u), 15);   /* OSC 2's phase at the jump */
+            int32_t pre;
+            sync_blep(kanalog_wave(w2, 0, 0, pw) - kanalog_wave(w2, pj, 0, pw), u, &pre, &sp);
+            o2 += pre;
+            ph1 = k_umulsh(inc2, (uint32_t)u, 15);
+        } else ph1 += inc2;
+        s = mulq15(kanalog_wave(w1, ph0, inc1, pw), l1) + mulq15(o2, l2);
         if (sub) s += mulq15(osc_pulse(ph2, isub, 0x80000000u), sub);
-        if (sync && nx < ph0) ph1 = (uint32_t)(k_umul(nx, inc2) / (inc1 ? inc1 : 1u));   /* OSC 1 wrapped: OSC 2 restarts with it */
-        else ph1 += inc2;
         ph0 = nx;
         ph2 += isub;
         if (nz) {   /* noise through a one-pole: COLOR darkens it */
             const int32_t x = (int32_t)(noise32(&nst) >> 17) - 16384;
-            nlp += k_mulsh(x - nlp, ncol, 15);
+            nlp += ((x - nlp) * ncol) >> 15;   /* (|x - nlp| < 2^15, ncol < 2^15: 32 bits, as the 64-bit product was) */
             s += mulq15(ncol < 32767 ? nlp + ((nlp * (32767 - ncol)) >> 15) : x, nz);   /* (a little louder as it darkens) */
         }
-        if (drv) s = softclip(((s >> 2) * (drive >> 2)) >> 11);
+        if (drv) s = drv_in(s, softclip(((s >> 2) * (drive >> 2)) >> 11), drv);
         {   /* the filter, linear to half scale, then a soft knee */
             int32_t y = kanalog_tap(&flt, fk, s >> 1, &ic1, &ic2, ft), a = y < 0 ? -y : y;
             if (a > 16000) { a = 16000 + (softclip((a - 16000) * 2) >> 1); y = y < 0 ? -a : a; }
             s = y * 2;
         }
         s = mulq15(s, lev);
-        if (velc != 4096) s = k_mulsh(s, velc, 12);
+        if (velc != 4096) s = vel_mul(s, velc);
         out[i] += voice_amp(s, m, i) * 2;
     }
     v->ph[0] = ph0;
@@ -118,6 +135,7 @@ static void kanalog_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, con
     v->s[1] = ic2;
     v->s[2] = nst;
     v->s[3] = nlp;
+    v->s[5] = sp;
 }
 
 static const engine_t ENG_KANALOG = {   /* (the host takes its parameters from Kreisel's table, src/engines_data.c) */
@@ -126,5 +144,5 @@ static const engine_t ENG_KANALOG = {   /* (the host takes its parameters from K
     .note_on = kanalog_note_on,
     .render = kanalog_render,
     .knob = {P_E12, P_E13, P_ATK, P_REL},
-    .keep = 0x13,                /* the filter (s[0], s[1]) and the glide (s[4]) */
+    .keep = 0x73,                /* the filter (s[0], s[1]), the glide (s[4]), a sync's correction due (s[5]), the last cutoff (s[6]) */
 };

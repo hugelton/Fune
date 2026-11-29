@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 GEN = ROOT / "src" / "ui" / "profiles_gen.h"
 INPUTS = {"knobs": "K_IN_KNOBS", "keys": "K_IN_KEYS", "pad": "K_IN_PAD", "touch": "K_IN_TOUCH", "keyboard": "K_IN_KEYBOARD",
           "mouse": "K_IN_MOUSE"}
-LAYOUT = {"leds": "K_LAY_LEDS", "usb_audio": "K_LAY_USB_AUDIO", "preset_pop": "K_LAY_PRESET_POP", "connect": "K_LAY_CONNECT", "sheet_cursor": "K_LAY_SHEET_CURSOR", "sheet_pointer": "K_LAY_SHEET_POINTER"}
+LAYOUT = {"leds": "K_LAY_LEDS", "usb_audio": "K_LAY_USB_AUDIO", "vel_keys": "K_LAY_VEL_KEYS", "preset_pop": "K_LAY_PRESET_POP", "connect": "K_LAY_CONNECT", "sheet_cursor": "K_LAY_SHEET_CURSOR", "sheet_pointer": "K_LAY_SHEET_POINTER",
+          "no_sleep": "K_LAY_NO_SLEEP", "no_learn": "K_LAY_NO_LEARN", "menu_tracker": "K_LAY_MENU_TRACKER", "engine_list": "K_LAY_ENGINE_LIST", "page_words": "K_LAY_PAGE_WORDS", "page_tabs": "K_LAY_PAGE_TABS", "name_field": "K_LAY_NAME_FIELD"}
 FONTS = {"vector": "K_FONT_VECTOR", "bitmap": "K_FONT_BITMAP"}
 STATUS = ("target", "fixture", "kept")
 KEY_ROLES = 7   # K_KEY_ROLES (src/ui/draw.h): ARM1..4, OK, CANCEL, SAVE

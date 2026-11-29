@@ -30,13 +30,15 @@ static const KStore STORE = {m_read, m_write, m_erase, m_latest, 0, m_rset, m_ws
 
 static uint32_t now = 1000;
 static void act(KApp *a, KActionType t, int x, int y) { k_dispatch(a, (KAction){t, x, y, now += 10}); }
-static void arm_and_do(KApp *a, int act_k)   /* OCT+ opens the menu (Load first; an empty slot: Save), SELECT its row, OCT+ does it (ERASE asks once more) */
+static void arm_and_do(KApp *a, int act_k)   /* SAVE opens the menu (Save first), SELECT its row, SAVE does it (ERASE asks once more,
+                                               * as Load does when the song changed: SAVE again) (2026-11-22) */
 {
     int i;
-    if (!a->save_act) act(a, K_ACT_OCTAVE_DELTA, 1, 0);
+    if (!a->save_act) act(a, K_ACT_SAVE, 0, 0);
     for (i = 0; i < 4 && a->save_act != act_k; i++) act(a, K_ACT_FOCUS_NEXT, 0, 0);
-    assert(a->save_act == act_k); act(a, K_ACT_OCTAVE_DELTA, 1, 0);
-    if (act_k == K_SAVE_ERASE) { assert(a->save_act == K_SAVE_SURE); act(a, K_ACT_OCTAVE_DELTA, 1, 0); }
+    assert(a->save_act == act_k); act(a, K_ACT_SAVE, 0, 0);
+    if (act_k == K_SAVE_ERASE) { assert(a->save_act == K_SAVE_SURE); act(a, K_ACT_SAVE, 0, 0); }
+    if (a->save_act == K_SAVE_LOAD_SURE) act(a, K_ACT_SAVE, 0, 0);
 }
 
 /* files moved to and from a computer (k_save_get / k_save_put / k_save_open_file): the bytes as a slot keeps them go out and come
@@ -140,22 +142,68 @@ int main(void)
     arm_and_do(&a, K_SAVE_LOAD);
     assert(a.bpm == 133 && a.steps[0][0] == 0x1234 && !a.save_open && a.song_from == 2 && !strcmp(a.song_name, "SONG 2"));
 
+    {   /* PLAY on a used song slot, stopped, loads it (2026-11-22, controls review F3); changed since: asked first (a dialog) */
+        k_save_tick(&a, 10000); k_save_tick(&a, 11000);   /* (K3: the loaded song is the kept one) */
+        a.bpm = 90;   /* changed */
+        act(&a, K_ACT_SAVE, 0, 0); assert(a.save_open == 1 && a.save_sel[0] == 1 && a.save_act == K_SAVE_NONE);
+        act(&a, K_ACT_PLAY, 0, 0); assert(a.save_act == K_SAVE_LOAD_SURE && a.bpm == 90 && !a.playing);   /* asked */
+        act(&a, K_ACT_OCTAVE_DELTA, 1, 0); assert(a.save_act == K_SAVE_LOAD_SURE && a.octave == 1); a.octave = 0;   /* (OCT: the octave) */
+        act(&a, K_ACT_BACK, 0, 0); assert(a.save_act == K_SAVE_NONE && a.save_open && a.bpm == 90);   /* HOME: kept */
+        act(&a, K_ACT_PLAY, 0, 0); assert(a.save_act == K_SAVE_LOAD_SURE && !a.playing);
+        act(&a, K_ACT_PLAY, 0, 0); assert(a.bpm == 133 && !a.save_open && !a.playing && a.balloon.kind == K_BALLOON_LOADED);   /* PLAY again: yes */
+        k_save_tick(&a, 12000); k_save_tick(&a, 13000);
+        act(&a, K_ACT_SAVE, 0, 0); act(&a, K_ACT_PLAY, 0, 0);   /* unchanged: loaded at once */
+        assert(a.bpm == 133 && !a.save_open && !a.playing && a.balloon.kind == K_BALLOON_LOADED);
+        act(&a, K_ACT_SAVE, 0, 0); a.playing = 1; act(&a, K_ACT_PLAY, 0, 0); assert(!a.playing && a.save_open && !a.save_act);   /* playing: a stop */
+        a.save_sel[0] = 0; act(&a, K_ACT_PLAY, 0, 0); assert(a.playing && a.save_open);   /* an empty slot: the transport as before */
+        a.playing = 0; a.save_sel[0] = 1; act(&a, K_ACT_BACK, 0, 0); assert(!a.save_open);
+        a.save_open = 2; act(&a, K_ACT_PLAY, 0, 0); assert(a.playing && a.save_open == 2);   /* (the presets' side: the transport) */
+        a.playing = 0; a.save_open = 0;
+    }
+
     /* NAME: the slot renamed (K2 turns the letter at the cursor) */
     act(&a, K_ACT_SAVE, 0, 0); assert(a.save_open == 1 && a.save_sel[0] == 1);
     arm_and_do(&a, K_SAVE_NAME); assert(a.name_open == 2);
     a.name_pos = 0; act(&a, K_ACT_PARAM_DELTA, 1, 1);   /* S -> T */
-    act(&a, K_ACT_OCTAVE_DELTA, 1, 0);
+    act(&a, K_ACT_SAVE, 0, 0);
     assert(!strcmp(k_save_name(K_STORE_SONG, 1), "TONG 2") && !strcmp(a.song_name, "TONG 2"));
     k_init(&b); assert(k_song_load(&b, mem[0][1], (size_t)len[0][1]) == 0 && b.bpm == 133 && !strcmp(b.song_name, "TONG 2"));
+#ifndef KREISEL_BITMAP_FONT
+    {   /* typed (a keyboard, 2026-11-20): the cursor after the name, Del the letters out, new ones in capitals, OK writes */
+        int k;
+        assert(!k_name_type(&a, 'x'));                                   /* (no NAME screen: not taken) */
+        arm_and_do(&a, K_SAVE_NAME); assert(a.name_open == 2 && a.name_pos == 6);   /* after "TONG 2" (the slots still open) */
+        for (k = 0; k < 6; k++) assert(k_name_type(&a, '\b'));
+        assert(a.name_pos == 0 && a.name_buf[0] == ' ');
+        assert(k_name_type(&a, 'b') && k_name_type(&a, 'a') && k_name_type(&a, 's') && k_name_type(&a, 's') && k_name_type(&a, '!') && k_name_type(&a, '-') && k_name_type(&a, '1'));
+        assert(!strncmp(a.name_buf, "BASS-1 ", 7) && a.name_pos == 6);    /* ('!' not a name's letter: nothing) */
+        k_name_type(&a, '\b'); assert(!strncmp(a.name_buf, "BASS- ", 6) && a.name_pos == 5);
+        k_name_type(&a, '2');
+        act(&a, K_ACT_ACCEPT, 0, 0);
+        assert(!a.name_open && !strcmp(k_save_name(K_STORE_SONG, 1), "BASS-2"));
+        assert(a.save_open && !a.save_act); arm_and_do(&a, K_SAVE_NAME);  /* back as it was (the slots still open) */
+        for (k = 0; k < 6; k++) k_name_type(&a, '\b');
+        for (k = 0; "TONG 2"[k]; k++) k_name_type(&a, "TONG 2"[k]);
+        act(&a, K_ACT_ACCEPT, 0, 0); assert(!strcmp(k_save_name(K_STORE_SONG, 1), "TONG 2"));
+    }
+#endif
 
-    /* OCT- lets an armed action go; playing: no save */
+    /* HOME lets an armed action go; playing: no save */
     act(&a, K_ACT_PARAM_DELTA, 3, 1); assert(a.save_act == K_SAVE_NONE);   /* (a knob: nothing here) */
-    act(&a, K_ACT_OCTAVE_DELTA, 1, 0); assert(a.save_act == K_SAVE_LOAD);   /* OCT+: the menu, Load first */
-    act(&a, K_ACT_FOCUS_PREV, 0, 0); assert(a.save_act == K_SAVE_ERASE);   /* (round: Load Save Name Erase) */
-    act(&a, K_ACT_OCTAVE_DELTA, -1, 0); assert(a.save_act == K_SAVE_NONE && a.save_open && k_save_used(K_STORE_SONG, 1));   /* OCT-: the menu shut */
-    act(&a, K_ACT_OCTAVE_DELTA, -1, 0); assert(!a.save_open); act(&a, K_ACT_SAVE, 0, 0); assert(a.save_open && a.save_act == K_SAVE_NONE);   /* again: out */
+    act(&a, K_ACT_SAVE, 0, 0); assert(a.save_act == K_SAVE_SAVE);   /* SAVE: the menu, Save first */
+    act(&a, K_ACT_FOCUS_PREV, 0, 0); act(&a, K_ACT_FOCUS_PREV, 0, 0); assert(a.save_act == K_SAVE_ERASE);   /* (round: Load Save Name Erase) */
+    act(&a, K_ACT_TYPE_DELTA, 1, 0); assert(a.save_act == K_SAVE_LOAD && a.save_open == 1);   /* (ALGORITHM in the menu: its row) */
+    act(&a, K_ACT_OCTAVE_DELTA, -1, 0); assert(a.save_act == K_SAVE_LOAD && a.octave == -1); a.octave = 0;   /* (OCT: the octave) */
+    act(&a, K_ACT_BACK, 0, 0); assert(a.save_act == K_SAVE_NONE && a.save_open && k_save_used(K_STORE_SONG, 1));   /* HOME: the menu shut */
+    act(&a, K_ACT_TYPE_DELTA, 1, 0); assert(a.save_open == 2); act(&a, K_ACT_TYPE_DELTA, -1, 0); assert(a.save_open == 1);   /* (ALGORITHM on the slots: the side) */
+    act(&a, K_ACT_BACK, 0, 0); assert(!a.save_open); act(&a, K_ACT_SAVE, 0, 0); assert(a.save_open && a.save_act == K_SAVE_NONE);   /* again: out */
     a.playing = 1; i = writes;
-    arm_and_do(&a, K_SAVE_SAVE); assert(!a.name_open && writes == i && a.balloon.kind == K_BALLOON_STOP);
+    {   /* (K2: it waits for the stop, the overlay shut; SAVE again lets it go: tests/kikubari_test.c) */
+        const int sel = a.save_sel[0];
+        arm_and_do(&a, K_SAVE_SAVE); assert(!a.name_open && writes == i && a.balloon.kind == K_BALLOON_SAVE_WAIT && a.save_wait && !a.save_open);
+        act(&a, K_ACT_SAVE, 0, 0); assert(!a.save_wait && !a.save_open && a.balloon.kind == K_BALLOON_SAVE_OFF);
+        act(&a, K_ACT_SAVE, 0, 0); assert(a.save_open == 1); a.save_sel[0] = (uint8_t)sel;
+    }
     a.playing = 0;
 
     /* a failing store: not saved, said so */
@@ -167,12 +215,12 @@ int main(void)
     /* power-on: the slot written last */
     k_init(&b); assert(k_save_boot(&b) == 0 && b.bpm == 133 && b.song_from == 2);
 
-    /* SAVE again: SOUND. A preset of track 1's sound, loaded onto track 2; its steps and colour stay its own */
-    act(&a, K_ACT_SAVE, 0, 0); assert(a.save_open == 2);
+    /* ALGORITHM: SOUND (HOME first shuts the menu). A preset of track 1's sound, loaded onto track 2; its steps and colour stay its own */
+    act(&a, K_ACT_BACK, 0, 0); act(&a, K_ACT_TYPE_DELTA, 1, 0); assert(a.save_open == 2);
     a.track = 0; a.sound[0] = 2; a.params[0][K_PAGE_SOUND][4] = 3; a.params[0][K_PAGE_ENV1][0] = 33; a.params[0][K_PAGE_LFO][0] = 77;
     arm_and_do(&a, K_SAVE_SAVE); assert(!a.name_open && !a.save_open);
     assert(k_save_used(K_STORE_PRESET, 0) && k_save_engine(0) == k_engine_at(2)->uid);
-    act(&a, K_ACT_SAVE, 0, 0); act(&a, K_ACT_SAVE, 0, 0); assert(a.save_open == 2);
+    act(&a, K_ACT_SAVE, 0, 0); act(&a, K_ACT_TYPE_DELTA, 1, 0); assert(a.save_open == 2);
     printf("preset name \"%s\" (%ld bytes)\n", k_save_name(K_STORE_PRESET, 0), len[1][0]);
     a.track = 1; a.tcolor[1] = 5; k_roll_fill(&a, 1, 0, 0x0F0F, 60); a.sound[1] = 0;
     arm_and_do(&a, K_SAVE_LOAD);
@@ -180,9 +228,9 @@ int main(void)
     assert(a.tcolor[1] == 5 && a.steps[1][0] == 0x0F0F && !a.save_open);
 
     /* ERASE */
-    act(&a, K_ACT_SAVE, 0, 0); act(&a, K_ACT_SAVE, 0, 0); assert(a.save_open == 2);
-    act(&a, K_ACT_OCTAVE_DELTA, 1, 0); act(&a, K_ACT_FOCUS_PREV, 0, 0); act(&a, K_ACT_OCTAVE_DELTA, 1, 0); assert(a.save_act == K_SAVE_SURE && k_save_used(K_STORE_PRESET, 0));   /* asked again */
-    act(&a, K_ACT_OCTAVE_DELTA, -1, 0); assert(a.save_act == K_SAVE_NONE && k_save_used(K_STORE_PRESET, 0) && a.save_open);   /* OCT-: kept */
+    act(&a, K_ACT_SAVE, 0, 0); act(&a, K_ACT_TYPE_DELTA, 1, 0); assert(a.save_open == 2);
+    act(&a, K_ACT_SAVE, 0, 0); act(&a, K_ACT_FOCUS_PREV, 0, 0); act(&a, K_ACT_FOCUS_PREV, 0, 0); act(&a, K_ACT_SAVE, 0, 0); assert(a.save_act == K_SAVE_SURE && k_save_used(K_STORE_PRESET, 0));   /* asked again */
+    act(&a, K_ACT_BACK, 0, 0); assert(a.save_act == K_SAVE_NONE && k_save_used(K_STORE_PRESET, 0) && a.save_open);   /* HOME: kept */
     arm_and_do(&a, K_SAVE_ERASE); assert(!k_save_used(K_STORE_PRESET, 0) && a.balloon.kind == K_BALLOON_ERASED);
     act(&a, K_ACT_BACK, 0, 0); assert(!a.save_open);
 
@@ -274,8 +322,9 @@ int main(void)
         act(&c, K_ACT_SAVE, 0, 0); act(&c, K_ACT_SAVE, 0, 0); assert(!c.save_ask && !c.save_open && c.balloon.kind == K_BALLOON_SAVED);
         k_init(&d); assert(k_preset_load(&d, 0, mem[1][4], (size_t)len[1][4]) == 0 && d.params[0][K_PAGE_SOUND][5] == 77);
         assert(!strcmp(k_save_name(K_STORE_PRESET, 4), "LOFI A"));
-        c.balloon.kind = 0; act(&c, K_ACT_SAVE, 0, 0); act(&c, K_ACT_OCTAVE_DELTA, -1, 0); assert(!c.save_ask && c.balloon.kind != K_BALLOON_SAVED);   /* OCT-: no */
-        act(&c, K_ACT_SAVE, 0, 0); act(&c, K_ACT_OCTAVE_DELTA, 1, 0); assert(!c.save_ask && c.balloon.kind == K_BALLOON_SAVED);   /* OCT+: yes, as everywhere */
+        c.balloon.kind = 0; act(&c, K_ACT_SAVE, 0, 0); act(&c, K_ACT_OCTAVE_DELTA, -1, 0); assert(c.save_ask && c.octave == -1); c.octave = 0;   /* OCT: the octave, still asked */
+        act(&c, K_ACT_BACK, 0, 0); assert(!c.save_ask && c.balloon.kind != K_BALLOON_SAVED);   /* HOME: no */
+        act(&c, K_ACT_SAVE, 0, 0); act(&c, K_ACT_ACCEPT, 0, 0); assert(!c.save_ask && c.balloon.kind == K_BALLOON_SAVED);   /* OK (Enter): yes, as SAVE */
         k_open_page(&c, K_PAGE_HOME); act(&c, K_ACT_SAVE, 0, 0); assert(!c.save_ask && c.save_open == 1);   /* elsewhere: the overlay */
         act(&c, K_ACT_BACK, 0, 0);
         c.preset_slot[0] = -1; k_open_page(&c, K_PAGE_SOUND); act(&c, K_ACT_SAVE, 0, 0); assert(!c.save_ask && c.save_open == 2);   /* no preset in hand: the overlay, its SOUND side */
@@ -306,24 +355,24 @@ int main(void)
         assert(k_track_missing(&c, 0) && c.params[0][K_PAGE_SOUND][4] == 77 && c.preset_slot[0] == -1 && c.factory[0] == -1 && c.balloon.kind == K_BALLOON_MISSING);
         /* the overlay's LOAD turns the track's engine first: the old engine's values kept for ALGORITHM */
         k_init(&c); c.track = 1; c.sound[1] = 0; c.params[1][K_PAGE_SOUND][4] = 7;
-        act(&c, K_ACT_SAVE, 0, 0); act(&c, K_ACT_SAVE, 0, 0); assert(c.save_open == 2);
-        act(&c, K_ACT_TYPE_DELTA, 1, 0); assert(c.save_sel[1] == 1);   /* ALGORITHM picks the slot */
-        act(&c, K_ACT_TYPE_DELTA, -1, 0); act(&c, K_ACT_TYPE_DELTA, -1, 0); assert(c.save_sel[1] == K_USER_PRESETS - 1);
+        act(&c, K_ACT_SAVE, 0, 0); act(&c, K_ACT_TYPE_DELTA, 1, 0); assert(c.save_open == 2);
+        act(&c, K_ACT_FOCUS_NEXT, 0, 0); assert(c.save_sel[1] == 1);   /* SELECT picks the slot (ALGORITHM the side: 2026-11-22) */
+        act(&c, K_ACT_FOCUS_PREV, 0, 0); act(&c, K_ACT_FOCUS_PREV, 0, 0); assert(c.save_sel[1] == K_USER_PRESETS - 1);
         c.save_sel[1] = 4;
         arm_and_do(&c, K_SAVE_LOAD);
         assert(c.sound[1] == 2 && c.preset_slot[1] == 4 && (c.eng_mem_set[1] & 1u) && c.eng_mem[1][0][0] == 7);
         /* two tracks on one slot: a rename names both, an erase lets both go */
-        c.track = 0; act(&c, K_ACT_SAVE, 0, 0); act(&c, K_ACT_SAVE, 0, 0); c.save_sel[1] = 4;
+        c.track = 0; act(&c, K_ACT_SAVE, 0, 0); act(&c, K_ACT_TYPE_DELTA, 1, 0); c.save_sel[1] = 4;
         arm_and_do(&c, K_SAVE_LOAD); assert(c.preset_slot[0] == 4 && c.preset_slot[1] == 4);
-        act(&c, K_ACT_SAVE, 0, 0); act(&c, K_ACT_SAVE, 0, 0); assert(c.save_open == 2 && c.save_sel[1] == 4);
+        act(&c, K_ACT_SAVE, 0, 0); act(&c, K_ACT_TYPE_DELTA, 1, 0); assert(c.save_open == 2 && c.save_sel[1] == 4);
         arm_and_do(&c, K_SAVE_NAME); assert(c.name_open == 2);
         c.name_pos = 0; act(&c, K_ACT_TYPE_DELTA, 1, 0); assert(c.name_buf[0] == 'U');   /* ALGORITHM turns the letter: T -> U */
-        act(&c, K_ACT_OCTAVE_DELTA, 1, 0);
+        act(&c, K_ACT_SAVE, 0, 0);
         assert(!strcmp(k_save_name(K_STORE_PRESET, 4), "URIO A") && !strcmp(c.preset_name[0], "URIO A") && !strcmp(c.preset_name[1], "URIO A"));
         arm_and_do(&c, K_SAVE_ERASE); assert(!k_save_used(K_STORE_PRESET, 4) && c.preset_slot[0] == -1 && c.preset_slot[1] == -1 && !c.preset_name[1][0]);
         /* an overwrite from track 0 lets track 1 go (it plays the old sound) */
         n = k_preset_save(&c, 0, "TRIO A", pb, sizeof pb); memcpy(mem[1][4], pb, n); len[1][4] = (long)n; k_save_scan();
-        c.save_sel[1] = 4; c.track = 1; arm_and_do(&c, K_SAVE_LOAD); c.track = 0; act(&c, K_ACT_SAVE, 0, 0); act(&c, K_ACT_SAVE, 0, 0); arm_and_do(&c, K_SAVE_LOAD);
+        c.save_sel[1] = 4; c.track = 1; arm_and_do(&c, K_SAVE_LOAD); c.track = 0; act(&c, K_ACT_SAVE, 0, 0); act(&c, K_ACT_TYPE_DELTA, 1, 0); arm_and_do(&c, K_SAVE_LOAD);
         assert(c.preset_slot[0] == 4 && c.preset_slot[1] == 4 && !c.save_open);
         k_open_page(&c, K_PAGE_SOUND); act(&c, K_ACT_SAVE, 0, 0); act(&c, K_ACT_SAVE, 0, 0);
         assert(c.balloon.kind == K_BALLOON_SAVED && c.preset_slot[0] == 4 && c.preset_slot[1] == -1);

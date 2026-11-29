@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0
-# Fune on the Cardputer Zero (Alpha, not yet tried on a device): the profile zero, the whole screen.
+# Fune on the Cardputer Zero (Alpha, run on the device since 2026-11-15): the profile zero, the whole screen.
 # Songs, presets, settings and plugins: ~/.local/share/kreisel (XDG_DATA_HOME/kreisel). The last run's log: there, log.txt.
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}/kreisel"

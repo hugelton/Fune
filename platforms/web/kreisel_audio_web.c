@@ -30,3 +30,7 @@ KA_EXPORT float *ka_render(int frames)
 }
 KA_EXPORT int ka_step(void) { return audio.current_step; }
 KA_EXPORT int ka_playing(void) { return audio.playing; }
+/* Live FX: what the sound shows of itself (the waveform's slices, the spectrum) while a Live page asks (the app's live.page) */
+KA_EXPORT int ka_live_on(void) { return audio.lv.spec_req; }
+KA_EXPORT uint8_t *ka_live_ptr(void) { return (uint8_t *)&audio.lv.scope; }
+KA_EXPORT uint32_t ka_live_size(void) { return (uint32_t)sizeof audio.lv.scope; }

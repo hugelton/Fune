@@ -36,5 +36,6 @@ extern const PendelDSP PD_INPUT;
  * tempo (PD_HOST_TEMPO), 1/32 .. 1/1; one longer than the line is halved until it fits */
 enum { PD_DLY_TIME, PD_DLY_FEEDBACK, PD_DLY_SYNC, PD_DLY_PARAMS };
 extern const PendelDSP PD_FX_DELAY;
+int pd_dly_idle(void *st, unsigned frames, int known);   /* (pd_fx_idle's Delay) */
 
 #endif

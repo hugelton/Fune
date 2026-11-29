@@ -7,6 +7,9 @@
 # No systemd service: it is an app the launcher starts (as the user pi), not a daemon. Built from our own binary only
 # in the same arm64 Debian container as platforms/zero/build.sh.
 #   bash platforms/zero/build_deb.sh    ->  build/zero/fune_<version>_arm64.deb
+# A build between releases is a snapshot: its version is the release's with +<date> (0.0.3~alpha+20261125), which sorts after
+# the release's own (0.0.3~alpha) and before the next (0.0.4~alpha), so apt install upgrades without --reinstall. A second
+# snapshot the same day: DEB_STAMP=20261125.2; the release's own package: DEB_STAMP= (empty).
 # On the Zero: sudo apt install ./fune_<version>_arm64.deb   (remove: sudo apt remove fune; songs and presets stay)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -14,6 +17,8 @@ bash platforms/zero/build.sh >/dev/null   # (build/zero/tree: the program and pl
 VER=$(sed -n 's/^#define KREISEL_VERSION_SHORT "\(.*\)".*/\1/p' src/kreisel_version.h)
 LABEL=$(sed -n 's/^#define KREISEL_VERSION "\(.*\)".*/\1/p' src/kreisel_version.h)
 case "$LABEL" in *Alpha*) DEBVER="$VER~alpha" ;; *Beta*) DEBVER="$VER~beta" ;; *) DEBVER="$VER" ;; esac   # (~: before the release)
+DEB_STAMP=${DEB_STAMP-$(date +%Y%m%d)}
+DEBVER="$DEBVER${DEB_STAMP:++$DEB_STAMP}"   # (+: after the release it follows)
 ST=build/zero/deb
 rm -rf "$ST" && mkdir -p "$ST/DEBIAN" "$ST/usr/share/APPLaunch/apps/fune/bin" "$ST/usr/share/APPLaunch/apps/fune/plugins" \
   "$ST/usr/share/APPLaunch/bin" "$ST/usr/share/APPLaunch/applications" "$ST/usr/share/APPLaunch/share/images" "$ST/usr/share/doc/fune"

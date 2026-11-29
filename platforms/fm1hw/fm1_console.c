@@ -8,7 +8,8 @@
  *
  * Line based, no echo, no prompt, each reply one line ending in CR LF:
  *   stat                     key=value pairs: stage, uptime, frames, frame ms (last / mean / max), audio, page, track, playing,
- *                            step (the 16th, -1 stopped), scene (the song's, 1..; 0 when no song plays)
+ *                            step (the 16th, -1 stopped), scene (the one sounding, 1..; 0 none); the keys' strength (A1):
+ *                            vel_mode, key (the last note key), key_raw (its lowest driven reading), key_reads, key_vel
  *   page N|NAME              open page N (0..16, the KPage numbers) or by name (home, mixer, roll, "env 1", ...)
  *   track N                  select track N (1..4)
  *   play                     toggle play
@@ -16,12 +17,11 @@
  *   knob K DELTA             turn encoder K by DELTA detents as the panel does: 0 select, 1 algo, 2..5 K1..K4, 6 presets
  *                            (names too: sel algo k1 k2 k3 k4 presets)
  *   btn NAME                 press + release a panel button (octdn octup fx sel env lfo edit glo home save arp seq play rec)
- *   note N VEL               a live note in (k_note_in), VEL 0 = off
+ *   note N VEL [TRACK]       a live note in (k_note_in), VEL 0 = off; on track TRACK (0..) when it is given, as the link sends the keys
  *   inp                      the key / LED scan since the last `inp`: tick gaps, each column's longest and total on-time
  *   prof                     reset the timing window (frame max / mean, audio worst); `stat` then reports that window
  *   save [1..6]              the song into a slot (default: the slot it came from, else 1), as the SAVE page's SAVE does
  *   load [1..6]              a song slot into the app (default: the one saved last, as the boot does); untouched when it fails
- *   demo                     the built-in demo song into the app (as a first start plays it), unsaved
  *   songput N / songdata HEX / songload   a song file sent from the computer (fm1_put_song.py): N bytes announced, then the
  *                            bytes as hex, ~24 a line, then loaded into the app (k_song_load; refused, the app as it was). `save N`
  *                            then keeps it in slot N
@@ -30,6 +30,20 @@
  *   slotdata OFF             64 of them from OFF as hex: ok OFF HEX (fm1_slots.py pull)
  *   slotput song|preset N CRC   the bytes sent (songput, songdata) into slot N, when their CRC-32 is CRC and the load would take
  *                            them (k_save_put: k_song_check / k_preset_check); refused while playing (fm1_slots.py push)
+ *   songget                  the song as it is now (k_song_save: the RAM's, not a slot's) into the transfer buffer, as slotget says it:
+ *                            ok bytes=N crc=0x... (zlib CRC-32); slotdata OFF reads it (the web app's link: platforms/web)
+ *   act T A B [TRACK PAGE]   the core's action T (KActionType) with a and b, from the other screen, in that track and page (k_link_apply)
+ *   seqput N / songdata HEX / seqload T   one track's sequence data (k_track_seq_save, "KRSQ", the link's): N bytes announced, the
+ *                            bytes as hex, then they replace track T's (1..) notes, lanes, strengths, conditions, locks and hit timings in
+ *                            RAM; playing goes on and the sounds are not touched
+ *   ev KIND A B [TRACK]      live input from the other screen: KIND 0 a note (A, strength B, 0 off), 1 a pad's lane; what the link turns
+ *                            on is remembered and turned off when the link goes off, the port closes or the host is silent 3 s (`ping` keeps it)
+ *   ping                     the link's keepalive
+ *   link on|off              on: every action of the song's that happens here goes out as a line `a T A B TRACK PAGE`, a step or the
+ *                            transport moving as `b STEP PLAYING`, and once a second the song's CRC-16 as `c CRC` (kreisel_link.h); off: none.
+ *                            What is played here (a key of the bed as its note, a drum key as its lane, a note in, bend, mod) goes out as
+ *                            `e KIND A B TRACK`, to be lit there only (proto 2; what the link brought in is not sent back).
+ *                            Replies: ok link proto=2 acts=N format=F tracks=T. With the link off nothing changes
  *   songinfo                 what the boot did (boot=loaded|none|unclean|home|unfinished|refused), the last store call, then a line
  *                            per object: both sectors (blank / valid / damaged / foreign, sequence, bytes), the current one, the
  *                            song's name or the bank's used presets (#)
@@ -50,6 +64,8 @@
  *   usb, crash, memr ADDR [LEN], uboot yes   (read-only diagnostics, and the SysEx soft key)
  * Every write command sets input_seen so the screen redraws. Nothing here writes memory; save and songclear write flash, only
  * Kreisel's own sectors (fm1_store.c). */
+#include "kreisel_link.h"
+#include "kreisel_song.h"
 #define CON_LINE 64u
 
 static struct {
@@ -422,13 +438,21 @@ static void con_stat(void)
     con_puts(k_page_name(app.page));
     con_kv("track", app.track + 1);
     con_kv("playing", app.playing);
-    con_kv("step", app.step);                               /* the 16th playing (-1 stopped), and a song's scene (1..): fm1_demo.py */
-    con_kv("scene", audio.song_on ? audio.scene + 1 : 0);
+    con_kv("step", app.step);                               /* the 16th playing (-1 stopped), the bar (1.. since PLAY): fm1_demo.py */
+    con_kv("bar", app.playing ? app.bars_played : 0);
+    con_kv("scene", app.scene_now + 1);   /* (the scene sounding, 1..; 0 none) */
     con_kv("bpm", app.bpm);
     con_kv("clk", app.clock_src);
     con_kv("master", app.master);
     con_kv("batt_raw", batt_raw);
     con_kv("batt", app.battery);
+#ifndef FM1_BOARD_SMK37
+    con_kv("vel_mode", app.set_v[K_SET_VELOCITY]);         /* the keys' strength (A1): the setting, and the last key's note key, */
+    con_kv("key", vel_key);                                 /* its lowest driven reading (-1: none), how many, the velocity sent */
+    con_kv("key_raw", vel_raw);
+    con_kv("key_reads", vel_reads);
+    con_kv("key_vel", vel_last);
+#endif
     con_kv("usb_power", app.charging);
     con_end();
 }
@@ -453,6 +477,70 @@ static void con_page(const char *p)
     con_ok();
 }
 
+/* the link's lines out (kreisel_link.h): an action of the song's, the step and the transport, the song's CRC once a second */
+static int16_t link_beat_step = -2;
+static uint32_t link_crc_ms;
+static uint32_t link_rx_ms;   /* the last line the host sent: a link with notes held and no host for 3 s lets them go */
+static void con_link_tx(KAction e, int track, int page)
+{
+    con_puts("a ");
+    con_dec((int32_t)e.type);
+    con_putc(' ');
+    con_dec(e.a);
+    con_putc(' ');
+    con_dec(e.b);
+    con_putc(' ');
+    con_dec(track);
+    con_putc(' ');
+    con_dec(page);
+    con_end();
+}
+/* what is played here, to be shown there: e KIND A B TRACK (kreisel_link.h's show; from the main loop only: the keys, MIDI in) */
+static void con_link_show(int kind, int a, int b, int track)
+{
+    con_puts("e ");
+    con_dec(kind);
+    con_putc(' ');
+    con_dec(a);
+    con_putc(' ');
+    con_dec(b);
+    con_putc(' ');
+    con_dec(track);
+    con_end();
+}
+static void link_off(void)   /* everything the link turned on is turned off (the link off, the cable out, the host silent) */
+{
+    k_link_release_all(&app, ms);
+    k_link_set_tx(0);
+    k_link_set_show_tx(0);
+    k_link_mark(&app, 0, ms);   /* (the header's mark goes; Unlinked once, if it was linked) */
+    input_seen = 1;
+}
+static void link_task(void)
+{
+    if (!k_link_on())
+        return;
+    if (!cdc.dtr || k_link_quiet(ms - link_rx_ms)) {   /* the port closed or the host gone quiet: the link ends here */
+        link_off();
+        return;
+    }
+    {   const int16_t now = (int16_t)(app.playing ? app.step : -1);
+        if (now != link_beat_step) {
+            link_beat_step = now;
+            con_puts("b ");
+            con_dec(now);
+            con_putc(' ');
+            con_dec(app.playing);
+            con_end();
+        }
+    }
+    if (ms - link_crc_ms >= 1000u) {
+        link_crc_ms = ms;
+        con_puts("c ");
+        con_dec((int32_t)k_link_crc(&app));
+        con_end();
+    }
+}
 static void con_exec(const char *p)
 {
     int32_t a, b;
@@ -533,7 +621,13 @@ static void con_exec(const char *p)
             con_err("note N VEL (0..127)");
             return;
         }
-        k_note_in(&app, (int)a, (int)b);
+        {   int32_t tr;
+            const int t0 = app.track;
+            if (con_num(&p, &tr) && tr >= 0 && tr < K_TRACKS)   /* note N VEL [TRACK 0..]: on that track (the link's live notes), the one in hand returned */
+                app.track = tr;
+            k_note_in(&app, (int)a, (int)b);
+            app.track = t0;
+        }
         input_seen = 1;
         con_ok();
     } else if (con_word(&p, "save")) {                  /* save [1..6]: the song into a slot (the one it came from, else 1) */
@@ -556,15 +650,6 @@ static void con_exec(const char *p)
             con_kv("bytes", (int32_t)ks_last.len);
             con_kv("sector", (int32_t)ks_base(ks_last.obj, ks_last.copy));
             con_kv("seq", (int32_t)ks_last.seq);
-            con_end();
-        }
-    } else if (con_word(&p, "demo")) {                  /* demo: the built-in demo song, as a first start plays it (fm1_demo.py) */
-        input_seen = 1;
-        if (k_demo_load(&app)) {
-            con_err("demo");
-        } else {
-            con_puts("ok demo=");
-            con_puts(k_demo_name);
             con_end();
         }
     } else if (con_word(&p, "load")) {                  /* load [1..6]: a song slot (default: the one saved last) */
@@ -599,6 +684,18 @@ static void con_exec(const char *p)
         if (rc) { con_puts("err songload "); con_dec(rc); con_end(); }
         else { con_puts("ok name="); con_puts(app.song_name); con_kv("bytes", (int32_t)up.n); con_end(); }
         up.len = up.n = 0;
+    } else if (con_word(&p, "seqput")) {                /* seqput N: one track's sequence data of N bytes follows (songdata, seqload T) */
+        if (!con_num(&p, &a) || a < 16 || a > (int32_t)K_SEQ_BUF) { con_puts("err seqput size"); con_end(); }
+        else { up.len = (uint32_t)a; up.n = up.out = 0; pin.on = 0; link_rx_ms = ms; con_puts("ok"); con_end(); }
+    } else if (con_word(&p, "seqload")) {               /* seqload T: the bytes sent replace track T's notes, lanes, conditions, locks and hit timings (k_track_seq_load); playing goes on, sounds stay */
+        int rc = -100;
+        if (!con_num(&p, &a) || a < 1 || a > K_TRACKS) { con_err("seqload T (1..tracks)"); return; }
+        if (up.len && up.n == up.len && !up.out) rc = k_track_seq_load(&app, (int)a - 1, up.b, up.n);
+        link_rx_ms = ms;
+        input_seen = 1;
+        up.len = up.n = 0;
+        if (rc) { con_puts("err seqload "); con_dec(rc); con_end(); }
+        else { con_puts("ok track="); con_dec(a); con_end(); }
     } else if (con_word(&p, "slots")) {                 /* every slot's name: s1..s6, p1..p24 */
         int k, i;
         const char *q;
@@ -663,6 +760,57 @@ static void con_exec(const char *p)
         for (k = (uint32_t)a; k < e; k++)
             con_hex(up.b[k], 2);
         con_end();
+    } else if (con_word(&p, "songget")) {               /* the song now, out through slotdata */
+        const size_t n = (pin.on = 0, k_song_save(&app, up.b, sizeof up.b));
+        up.len = up.n = 0;
+        up.out = 0;
+        if (!n) { con_err("songget"); return; }
+        up.len = up.n = (uint32_t)n;
+        up.out = 1;
+        if (k_link_on()) { k_link_mark_resync(&app, ms); input_seen = 1; }   /* the web takes the song again: the mark blinks once */
+        con_puts("ok");
+        con_kv("bytes", (int32_t)n);
+        con_puts(" crc=0x");
+        con_hex(ks_crc32(up.b, up.n), 8);
+        con_end();
+    } else if (con_word(&p, "act")) {                   /* act T A B [TRACK PAGE] */
+        int32_t t, tr = app.track, pg = (int32_t)app.page;
+        if (!con_num(&p, &t) || !con_num(&p, &a) || !con_num(&p, &b) || t < 0 || t >= (int32_t)K_ACT_COUNT) { con_err("act T A B [TRACK PAGE]"); return; }
+        if (con_num(&p, &tr) && !con_num(&p, &pg)) { con_err("act T A B [TRACK PAGE]"); return; }
+        link_rx_ms = ms;
+        input_seen = 1;
+        k_link_apply(&app, (KAction){(KActionType)t, a, b, ms}, tr, pg, ms);
+        con_ok();
+    } else if (con_word(&p, "ping")) {                  /* the link's keepalive (once a second while linked) */
+        link_rx_ms = ms;
+        con_ok();
+    } else if (con_word(&p, "ev")) {                    /* ev KIND A B [TRACK]: live input from the other screen (kreisel_link.h) */
+        int32_t k, tr = -1;
+        if (!con_num(&p, &k) || !con_num(&p, &a) || !con_num(&p, &b) || k < 0 || k >= K_LINK_COUNT) { con_err("ev KIND A B [TRACK]"); return; }
+        (void)con_num(&p, &tr);
+        link_rx_ms = ms;
+        input_seen = 1;
+        k_link_event(&app, (int)k, (int)a, (int)b, (int)tr, ms);
+        con_ok();
+    } else if (con_word(&p, "link")) {                  /* link on | off */
+        if (con_word(&p, "on")) {
+            k_link_set_tx(con_link_tx);
+            k_link_set_show_tx(con_link_show);
+            link_beat_step = -2;
+            link_crc_ms = ms;
+            link_rx_ms = ms;
+            k_link_mark(&app, 1, ms);   /* the header's Link mark, Linked once */
+            input_seen = 1;
+            con_puts("ok link proto=");
+            con_dec(K_LINK_PROTO);
+            con_kv("acts", (int32_t)K_ACT_COUNT);
+            con_kv("format", K_SONG_FORMAT);
+            con_kv("tracks", K_TRACKS);
+            con_end();
+        } else if (con_word(&p, "off")) {
+            link_off();
+            con_ok();
+        } else con_err("link on|off");
     } else if (con_word(&p, "songinfo")) {              /* each object's two sectors, the slots' names, what the boot did */
         static const char *const ST[5] = {"blank", "valid", "damaged", "foreign", "readerr"};
         static const char *const BO[9] = {"notrun", "loaded", "none", "unclean", "home", "unfinished", "refused", "restoreoff", "demo"};   /* (ks_boot_res; 7, 8 were past the list) */
@@ -788,6 +936,21 @@ static void con_exec(const char *p)
         prof_n = prof_sum = 0;
         diag_audio_reset();
         con_ok();
+#ifdef KREISEL_FM1_USB_HOST
+    } else if (con_word(&p, "host")) {                  /* host [seconds]: the port a USB-MIDI host for that long (this console goes with it), then a
+                                                         * device again; host alone: what it said (1 on 2 off 3 midi 4 no midi 5 low speed 6 lost) */
+        if (con_num(&p, &a)) {
+            con_ok();
+            host_n = 0; host_events = 0;
+            host_until = ms + (uint32_t)(a < 5 ? 5 : a > 600 ? 600 : a) * 1000u;
+            usb_host_switch(1);
+        } else {
+            uint32_t i;
+            con_puts("host said");
+            for (i = 0; i < host_n; i++) { con_puts(" "); con_dec((int32_t)host_log[i]); }
+            con_puts(" events "); con_dec((int32_t)host_events); con_end();
+        }
+#endif
     } else if (con_word(&p, "usb")) {
         con_puts("usb");
         con_kv("resets", (int32_t)usb.resets);
@@ -887,7 +1050,7 @@ static void con_exec(const char *p)
         con_ok();
     }
     else if (con_word(&p, "help") || con_word(&p, "?"))
-        con_puts("stat page track play key knob btn note save load slots slotget slotdata slotput songinfo songclear "
+        con_puts("stat page track play key knob btn note save load slots slotget slotdata slotput songget seqput seqload act ev ping link songinfo songclear "
                  "plugs plugput plugdata plugend plugoff plugon plugerase ledx prof usb crash memr uboot\r\n");
     else if (*p)
         con_err("? (help)");
@@ -895,6 +1058,7 @@ static void con_exec(const char *p)
 
 static void cdc_task(void)                              /* main loop */
 {
+    link_task();
     while (ci_r != ci_w) {
         char c;
         RING_PUBLISH();                                /* usb_poll (producer) can preempt us */

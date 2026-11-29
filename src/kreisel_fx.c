@@ -107,6 +107,8 @@ typedef struct {
     int v[2 + K_FX_EXTRA_PER_SLOT];
     int mix, mix_q15;
     uint8_t bpm;     /* the tempo it was given (a built-in's PD_HOST_TEMPO), 0 none yet */
+    const PendelDSP *pd;   /* a built-in's Pendel effect (its idle step, pd_fx_idle), 0 an outside plugin's */
+    uint8_t zout, zknown;  /* its last block's output was silent; its memory is known to be zero (idle took the last block) */
 } FxSlot;
 static FxSlot slots[FX_ROWS][FX_SLOTS];
 static uint16_t balance[FX_TRACKS][2];   /* a track's left and right after its inserts (GAIN's PAN), Q12; 0 0: centred */
@@ -165,6 +167,7 @@ static int fx_place(int desired[FX_ROWS][FX_SLOTS], int full)
                 continue; /* safely bypass when budget is exhausted */
             }
             node->dsp = d; node->state = state;
+            node->pd = node->type >= 1 && node->type <= (int)K_FX_BUILTINS && p == &builtin[node->type - 1] ? source[node->type - 1] : 0;
             d->init(state, mem, K_AUDIO_FS);
             for (unsigned k = 0; k < 2 + K_FX_EXTRA_PER_SLOT; k++) node->v[k] = -1;
             budget_used += p->ram;
@@ -253,18 +256,63 @@ int k_fx_track_balance(unsigned t, int32_t *l, int32_t *r)
     return 1;
 }
 int k_fx_bus_active(unsigned b) { return b < 2 && b < FX_SLOTS && fx_owner && slots[FX_BUS_ROW][b].dsp; }
-void k_fx_process_bus(unsigned b, int32_t *samples, unsigned frames)   /* a bus's sum in, its effect out (wet), in place */
+/* a slot's block, in place: a silent block after a silent one, the effect's memory all zero, takes its idle step (the same state
+ * and output as its process, which then need not run: the idle cost of an effect on a stopped song, ~25 M instructions a second
+ * on the FM-1 with the four-track song measured then); else its process. Returns 1 when it was idle (the samples, all zero, are its output) */
+static uint8_t fx_idle_off;     /* (a test: k_fx_idle_test) */
+static uint32_t fx_idle_blocks;
+static int fx_run(FxSlot *node, int32_t *samples, unsigned frames)
+{
+    unsigned i;
+    uint32_t any = 0;
+    if (node->pd && node->zout && !fx_idle_off) {
+        for (i = 0; i < frames; i++) any |= (uint32_t)samples[i];
+        if (!any && pd_fx_idle(node->pd, node->state, frames, node->zknown)) { node->zknown = 1; fx_idle_blocks++; return 1; }
+    }
+    node->dsp->process(node->state, samples, samples, frames);
+    node->zknown = 0;
+    for (i = 0, any = 0; i < frames; i++) any |= (uint32_t)samples[i];
+    node->zout = !any;
+    return 0;
+}
+
+int k_fx_bus_stereo(unsigned b) { return k_fx_bus_active(b) && slots[FX_BUS_ROW][b].pd == &PD_FX_ROOM; }
+/* a bus's sum in, its effect out (wet), in place. The room gives two sides (right filled: 1); any other effect one (0) */
+int k_fx_process_bus(unsigned b, int32_t *samples, int32_t *right, unsigned frames)
 {
     FxSlot *node;
     unsigned i;
-    if (!k_fx_bus_active(b) || !samples || frames > FX_BLOCK) return;
+    if (!k_fx_bus_active(b) || !samples || frames > FX_BLOCK) return 0;
     node = &slots[FX_BUS_ROW][b];
     for (i = 0; i < frames; i++) samples[i] >>= FX_HEADROOM;
-    node->dsp->process(node->state, samples, samples, frames);
+    if (right && node->pd == &PD_FX_ROOM) {   /* (the room: its tail alone, a side each; the idle step as fx_run's) */
+        uint32_t any = 0;
+        if (node->zout && !fx_idle_off) {
+            for (i = 0; i < frames; i++) any |= (uint32_t)samples[i];
+            if (!any && pd_fx_idle(node->pd, node->state, frames, node->zknown)) {
+                node->zknown = 1; fx_idle_blocks++;
+                for (i = 0; i < frames; i++) right[i] = 0;
+                return 1;
+            }
+        }
+        pd_room_stereo(node->state, samples, samples, right, frames);
+        node->zknown = 0;
+        for (i = 0, any = 0; i < frames; i++) {
+            const int32_t l = samples[i] < -65535 ? -65535 : samples[i] > 65535 ? 65535 : samples[i];
+            const int32_t r = right[i] < -65535 ? -65535 : right[i] > 65535 ? 65535 : right[i];
+            any |= (uint32_t)l | (uint32_t)r;
+            samples[i] = l * (1 << FX_HEADROOM);
+            right[i] = r * (1 << FX_HEADROOM);
+        }
+        node->zout = !any;
+        return 1;
+    }
+    if (fx_run(node, samples, frames)) return 0;   /* (silent: zeros, as they are) */
     for (i = 0; i < frames; i++) {
         const int32_t w = samples[i] < -65535 ? -65535 : samples[i] > 65535 ? 65535 : samples[i];
         samples[i] = w * (1 << FX_HEADROOM);
     }
+    return 0;
 }
 int k_fx_track_active(unsigned t)
 {
@@ -288,7 +336,7 @@ void k_fx_process_track(unsigned t, int32_t *samples, unsigned frames)
         if (!node->dsp || !node->mix) continue;
         int32_t dry[FX_BLOCK];
         if (node->mix < 100) memcpy(dry, samples, sizeof(int32_t) * frames);
-        node->dsp->process(node->state, samples, samples, frames);
+        if (fx_run(node, samples, frames)) continue;   /* (silent in, silent out: the dry is zero too) */
         for (i = 0; i < frames; i++) {
             int32_t wet = samples[i] < -65535 ? -65535 : samples[i] > 65535 ? 65535 : samples[i];
             if (node->mix < 100) {
@@ -299,4 +347,41 @@ void k_fx_process_track(unsigned t, int32_t *samples, unsigned frames)
         }
     }
     for (i = 0; i < frames; i++) samples[i] *= 1 << FX_HEADROOM;
+}
+
+/* a track's inserts (a bus's effect) all idle with their memory known zero: a silent block would only take their idle steps */
+int k_fx_track_asleep(unsigned t)
+{
+    unsigned s;
+    if (t >= FX_TRACKS || !fx_owner || fx_idle_off) return 0;
+    for (s = 0; s < FX_SLOTS; s++) {
+        const FxSlot *n = &slots[t][s];
+        if (n->dsp && n->mix && (!n->pd || !n->zknown)) return 0;
+    }
+    return 1;
+}
+void k_fx_idle_track(unsigned t, unsigned frames)   /* (k_fx_track_asleep's track: its silent block) */
+{
+    unsigned s;
+    for (s = 0; s < FX_SLOTS; s++) {
+        FxSlot *n = &slots[t][s];
+        if (n->dsp && n->mix) { (void)pd_fx_idle(n->pd, n->state, frames, 1); fx_idle_blocks++; }
+    }
+}
+int k_fx_bus_asleep(unsigned b)
+{
+    const FxSlot *n = b < 2 ? &slots[FX_BUS_ROW][b] : 0;
+    return n && fx_owner && !fx_idle_off && n->dsp && n->pd && n->zknown;
+}
+void k_fx_idle_bus(unsigned b, unsigned frames)
+{
+    FxSlot *n = &slots[FX_BUS_ROW][b];
+    (void)pd_fx_idle(n->pd, n->state, frames, 1);
+    fx_idle_blocks++;
+}
+
+uint32_t k_fx_idle_test(int off)   /* (tests: the idle step off or on; the blocks it has taken so far) */
+{
+    fx_idle_off = (uint8_t)(off != 0);
+    return fx_idle_blocks;
 }

@@ -194,76 +194,6 @@ int main(void)
         ui_draw(&a, &cur, 900);
         ui_draw_shutdown();
     }
-#if K_WITH_VECTOR
-    /* VECTOR uses the host-rendered XY pad on 240x240 and 320x180. Changing
-     * XY must move its graphic, without changing the regular knob focus model. */
-    {
-        const char *const screens[] = {"fm1", "handheld"};
-        for (unsigned k = 0; k < 2; k++) {
-            const KProfile *p = k_profile_find(screens[k]);
-            KApp a; KCursorVisual cursor = {0};
-            const GCanvas *cv;
-            unsigned long long before = 0, after = 0;
-            int id = k_engine_find(K_UID('K','V','E','C'));
-            assert(p && id >= 0 && ui_draw_init(p, K_THEME_DARK));
-            k_init(&a);
-            a.sound[0] = id;
-            k_open_page(&a, K_PAGE_SOUND);
-            k_set_shown(&a, p->shown);
-            assert(a.focus_count > 0);
-            a.params[0][K_PAGE_SOUND][4] = 0;
-            a.params[0][K_PAGE_SOUND][5] = 0;
-            ui_draw(&a, &cursor, 0);
-            cv = ui_draw_canvas();
-            for (int j = 0; j < cv->w * cv->h; j++) before += (unsigned long long)cv->px[j];
-            a.params[0][K_PAGE_SOUND][4] = 127;
-            a.params[0][K_PAGE_SOUND][5] = 127;
-            ui_draw(&a, &cursor, 1000);
-            for (int j = 0; j < cv->w * cv->h; j++) after += (unsigned long long)cv->px[j];
-            assert(before != after);
-            ui_draw_shutdown();
-        }
-    }
-    /* Visual review regressions: all four VECTOR corner assignments have to
-     * affect the visible host panel, on SOUND *and* EDIT at both sizes.
-     * The same screen must keep valid focus bounds for its four knobs. */
-    {
-        const char *const profile[] = {"fm1", "handheld"};
-        for (unsigned v = 0; v < 2; v++) {
-            KApp a; KCursorVisual cur = {0};
-            const KProfile *p = k_profile_find(profile[v]);
-            const GCanvas *canvas;
-            int id = k_engine_find(K_UID('K','V','E','C'));
-            int pages[2] = {K_PAGE_SOUND, K_PAGE_EDIT};
-            assert(p && id >= 0);
-            assert(ui_draw_init(p, K_THEME_DARK));
-            k_init(&a); a.sound[0] = id; k_set_shown(&a, p->shown);
-            for (unsigned pg = 0; pg < 2; pg++) {
-                unsigned long long sum[2] = {0, 0};
-                k_open_page(&a, (KPage)pages[pg]);
-                a.balloon.kind = 0; /* compare the visual only, not a toast */
-                for (unsigned j = 0; j < 2; j++) {
-                    /* The wave choice changes text on the XY preview while
-                     * the position itself stays fixed (unlike the older test). */
-                    a.params[0][K_PAGE_SOUND][4+6] = j ? 7 : 0;
-                    ui_draw(&a, &cur, 100);
-                    canvas = ui_draw_canvas();
-                    for (int n = 0; n < canvas->w * canvas->h; n++)
-                        sum[j] += (unsigned long long)canvas->px[n];
-                    for (int k = 0; k < a.focus_count; k++) {
-                        if (a.focus[k].kind != K_NODE_PARAM) continue;
-                        KRect r = a.focus[k].bounds;
-                        assert(r.w > 0 && r.h > 0);
-                        assert(r.x >= 0 && r.y >= 0);
-                        assert(r.x + r.w <= canvas->w && r.y + r.h <= canvas->h);
-                    }
-                }
-                assert(sum[0] != sum[1]);
-            }
-            ui_draw_shutdown();
-        }
-    }
-#endif
     /* An active FX pair and AMP's extra parameter row must render without
      * invalid rectangles or leaking an old FX row's parameter identities. */
     {
@@ -592,8 +522,9 @@ int main(void)
         {   int k2;   /* a big screen: EDIT, ENV, LFO are in SOUND, not pages of their own (not listed; opening one opens SOUND) */
             k_open_page(&b, K_PAGE_ENV1); assert(b.page == K_PAGE_SOUND);
             k_dispatch(&b, (KAction){K_ACT_PAGE_MENU, 0, 0, 1299}); assert(b.menu_open && b.menu_group == K_GROUP_ALL);
-            assert(k_menu_count(&b) == 12);
+            assert(k_menu_count(&b) == 11);   /* (the mac: no MIXER cell, K_LAY_PAGE_WORDS: HOME opens it) */
             for (k2 = 0; k2 < k_menu_count(&b); k2++) assert(!k_page_folded(&b, k_menu_page(&b, k2)));
+            for (k2 = 0; k2 < k_menu_count(&b); k2++) assert(k_menu_page(&b, k2) != K_PAGE_MIXER);   /* (K_LAY_PAGE_WORDS: one Home) */
             k_dispatch(&b, (KAction){K_ACT_BACK, 0, 0, 1299}); }
         {   int k2, hit = -1;   /* a pointer over a control: lit (ui_hover says what it is over changed); gone: nothing lit */
             k_open_page(&b, K_PAGE_SOUND); ui_draw(&b, &c, 1299);
@@ -650,9 +581,9 @@ int main(void)
             ui_draw(&b, &c, 1406);
             {   KRect ap; assert(ui_tool_part(3, &ap)); ui_tap(&b, ap.x + 4, ap.y + 4, 1407); }   /* Apply */
             assert(!b.tools_open && b.steps[0][b.pattern[0] & 3] == k_euclid(5, b.tool_y[K_TOOL_EUCLID]) && was != 0x1234); }
-        {   int c2, x, y, got = 0; uint8_t col[K_TRACKS];   /* SONG: a scene's number selects its column; Cmd+C, then on another, Cmd+V */
+        {   int c2, x, y, got = 0;   /* SONG: an entry's number selects its column; Cmd+C, then on another, Cmd+V */
+            for (c2 = 0; c2 < 8; c2++) k_chain_insert(&b, c2, c2, 1);
             k_open_page(&b, K_PAGE_SONG); ui_draw(&b, &c, 1500);
-            for (c2 = 0; c2 < K_TRACKS; c2++) col[c2] = b.song[2][c2];
             for (x = 0; x < 640 && !got; x++) for (y = 36; y < 56 && !got; y++) {   /* (the ruler: scene 3's number) */
                 ui_touch(&b, 0, x, y, 1501); ui_touch(&b, 2, x, y, 1502);
                 if (ui_edit(&b, 0, 1503)) got = 1;
@@ -663,8 +594,7 @@ int main(void)
                     ui_touch(&b, 0, xx, y, 1504); ui_touch(&b, 2, xx, y, 1505);
                     if (ui_edit(&b, 1, 1506)) g2 = 1;
                 }
-                assert(g2); }
-            (void)col; }
+                assert(g2); } }
         {   int k2, n1 = -1, n2 = -1; uint16_t was;   /* DRUM: a step dragged across others, they take its new state */
             int e; for (e = 0; e < k_engine_count(); e++) if (k_engine_uid(e) == K_UID('D', 'R', 'U', 'M')) k_track_engine(&b, 1, e);
             b.track = 1; k_open_page(&b, K_PAGE_DRUM); ui_draw(&b, &c, 1510);
@@ -721,6 +651,26 @@ int main(void)
         cv = ui_draw_canvas();
         assert(cv->w == 640 && cv->h == 360 && cv->s == 3 && cv->pw == 1920 && cv->ph == 1080 && cv->px[1080 * 1920 / 2 + 960] != 0);
         assert(ui_draw_set_scale(1) && ui_draw_canvas()->s == 1);
+        ui_draw_shutdown();
+    }
+    {   /* the Link mark (KApp.link_mark, the FM-1's `link on`): drawn only in the header and only while set; cleared, the frame is the
+         * same to the byte as never linked */
+        static gpix_t before[240 * 240];
+        KApp b; KCursorVisual c = {0}; const GCanvas *cv;
+        int i, last = -1;
+        k_init(&b); k_set_shown(&b, k_profile_find("fm1")->shown); k_set_layout(&b, k_profile_layout(k_profile_find("fm1")));
+        k_open_page(&b, K_PAGE_STEP);
+        assert(ui_draw_init(k_profile_find("fm1"), K_THEME_DARK));
+        ui_draw(&b, &c, 5000); cv = ui_draw_canvas();
+        assert(cv->w == 240 && cv->h == 240 && cv->s == 1);
+        memcpy(before, cv->px, sizeof before);
+        b.link_mark = 1;
+        ui_draw(&b, &c, 5000); cv = ui_draw_canvas();
+        for (i = 0; i < 240 * 240; i++) if (cv->px[i] != before[i]) last = i / 240;
+        assert(last >= 0 && last < 27);   /* (changed: the header's rows only) */
+        b.link_mark = 0;
+        ui_draw(&b, &c, 5000); cv = ui_draw_canvas();
+        assert(memcmp(before, cv->px, sizeof before) == 0);
         ui_draw_shutdown();
     }
     puts("kreisel ui tests: OK");

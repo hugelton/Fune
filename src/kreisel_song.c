@@ -32,7 +32,7 @@ static const struct { uint8_t id; KPage page; } PAGES[] = {
 
 /* ---------------------------------------------------------------- parameters --- */
 static int pdesc_page(KPage p) { return p == K_PAGE_LFO || p == K_PAGE_ARP || p == K_PAGE_SCL; }
-static int pdesc_n(KPage p) { return p == K_PAGE_LFO ? 8 : 4; }   /* the descriptors such a page has */
+static int pdesc_n(KPage p) { return p == K_PAGE_LFO ? 16 : p == K_PAGE_ARP ? 5 : 4; }   /* the descriptors such a page has */
 static int pdef(KPage p, int j)
 {
     if (pdesc_page(p) && j < pdesc_n(p)) return k_page_desc(p)[j].def;
@@ -46,7 +46,7 @@ static int pclamp(KPage p, int j, int v)
     if (p == K_PAGE_FX && (j == 0 || j == 4)) return v < 0 ? 0 : v > K_FX_TYPES - 1 ? K_FX_TYPES - 1 : v;
     return v < 0 ? 0 : v > 100 ? 100 : v;
 }
-static int pcount(KPage p) { int n = p == K_PAGE_ENV1 ? 4 : p == K_PAGE_ENV2 ? 8 :   /* (ENV 2's 4 .. 7: PHASE's DCO envelope) */ p == K_PAGE_LFO ? 9 : k_param_count(p);   /* (LFO: and a drum track's LANE) */ return n > K_MAX_PARAMS ? K_MAX_PARAMS : n; }   /* (ENV 1, 2: their own four; the destinations are ENV DEST's) */
+static int pcount(KPage p) { int n = p == K_PAGE_ENV1 ? 4 : p == K_PAGE_ENV2 ? 8 :   /* (ENV 2's 4 .. 7: PHASE's DCO envelope) */ p == K_PAGE_LFO ? 16 : k_param_count(p);   /* (LFO: and a drum track's LANE, an engine's own targets) */ return n > K_MAX_PARAMS ? K_MAX_PARAMS : n; }   /* (ENV 1, 2: their own four; the destinations are ENV DEST's) */
 
 /* A parameter's id: FNV-1a of its label, folded to 16 bits (never 0). Not its position: the table may grow or be reordered. */
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -189,28 +189,111 @@ static unsigned sound_mask(void)
     return m;
 }
 
-size_t k_song_max_size(void)
+/* a track's chunks (format 2, 2026-11-21): a synth track writes its notes (ROL2), a drum track its lanes (DRM2), not both: the one its
+ * engine does not play is not kept (A1: what makes room for the locks) */
+#define TRAK_MAX (CH_HDR + 1 + 4 + 1 + 1 + 1 + 1 + K_ENGINE_PARAMS * 3)
+#define LANES_MAX (1 + K_LANES * K_LANE_VALS)                           /* an outside drum's lanes in TRAK, or DRUM's kit in DRM2 */
+#define ROL2_MAX (CH_HDR + 2 + K_ROLL_NOTES * 5)                         /* every note with a timing */
+#define DRM2_MAX (CH_HDR + 2 + NPAT * K_LANES * 2 + NPAT * K_LANES * 4)  /* the lanes, and every lane's strengths */
+#define COND_LEN (1 + NPAT * 8)
+#define LOCK_FILE_LEVEL 250u                                             /* LOCK's value codes past the engine's: the level, the pan */
+#define LOCK_FILE_PAN 251u
+static size_t song_track_max(void)
 {
-    size_t params = 0, per_track;
+    size_t params = 0;
     int i;
+    const size_t synth = TRAK_MAX + ROL2_MAX, drum = TRAK_MAX + LANES_MAX + DRM2_MAX;
     for (i = 0; i < NPAGES; i++) params += (size_t)pcount(PAGES[i].page) * 3u;
-    per_track = (CH_HDR + 1 + 4 + 1 + 1 + 1 + 1 + K_ENGINE_PARAMS * 3)  /* TRAK */
-              + 1 + K_LANES * K_LANE_VALS                               /* an outside drum's lanes in TRAK, or DRUM's kit */
-              + (CH_HDR + 1 + 1 + K_ROLL_NOTES * 4)                     /* ROLL */
-              + (CH_HDR + 1 + K_LANES * 2 + 3 * K_LANES * 2)            /* DRUM */
-              + (CH_HDR + 1 + params)                                   /* PRMS */
-              + (CH_HDR + 1 + 4 * 4)                                    /* PROB */
+    return (synth > drum ? synth : drum) + (CH_HDR + 1 + params) /* PRMS */ + (CH_HDR + COND_LEN)
 #if K_WITH_SAMPLES
               + (CH_HDR + 1 + K_SMP_NAME)                               /* SMPL */
 #endif
               ;
-    return HDR + (CH_HDR + 6) + (CH_HDR + 2 + K_SCENES * ((K_TRACKS + 1) / 2)) + (CH_HDR + K_NAME_LEN) + K_TRACKS * per_track + CRCLEN;
 }
+size_t k_song_max_size(void)
+{
+    return HDR + (CH_HDR + 6) + (CH_HDR + K_SCENES * (2 + (K_TRACKS + 1) / 2)) + (CH_HDR + 1 + K_CHAIN * 2 + 1) + (CH_HDR + K_NAME_LEN) +
+           K_TRACKS * song_track_max() + (CH_HDR + K_LOCKS * 4) + (CH_HDR + K_HITX * 3) + CRCLEN;   /* (GLOB, SCN2, CHAN, NAME, the tracks, LOCK, HITX) */
+}
+/* the track's lanes are its data (DRM2), not its notes: a drum engine, or a missing plugin that was saved with a drum's lanes */
+static int song_drum(const KApp *a, int t) { return k_track_missing(a, t) ? trak_lanes(a, t) > 0 : k_is_drum(a, t); }
+/* a lock or a hit's extra is written while its step still sounds (a missing plugin's: as read) */
+static int keep_step(const KApp *a, int t, int at, int lane) { return t < K_TRACKS && (k_track_missing(a, t) || k_step_sounds(a, t, at, lane)); }
 
+/* a track's sequence data, written for the song and for the link (k_track_seq_save): the notes or the lanes (kit_ok: DRUM's kit with them),
+ * the steps' conditions, the locks and the drum hits' timing (only_t: that track's; -1 the song's) */
+static void wseq_notes(W *w, const KApp *a, int t, int kit_ok)
+{
+    int l, i, j;
+        if (!song_drum(a, t)) {   /* ROL2: the track's notes, those there only (pattern << 4 | step, length, note, velocity; a note's bit 7: its
+                                   * timing follows, a byte, KNote.fx) */
+            int c = 0, x = 0;
+            for (i = 0; i < K_ROLL_NOTES; i++) { c += a->roll[t][i].len != 0; x += a->roll[t][i].len && a->roll[t][i].fx; }
+            wtag(w, TAG('R', 'O', 'L', '2')); w16(w, (unsigned)(2 + c * 4 + x));
+            w8(w, (unsigned)t); w8(w, (unsigned)c);
+            for (i = 0; i < K_ROLL_NOTES; i++) {
+                const KNote *n = &a->roll[t][i];
+                if (!n->len) continue;
+                w8(w, n->at); w8(w, n->len); w8(w, (n->note & 127u) | (n->fx ? 0x80u : 0u)); w8(w, n->vel & 127u);
+                if (n->fx) w8(w, n->fx & 0x3Fu);
+            }
+        } else {   /* DRM2: flags (1 DRUM's kit follows the lanes, 2 the strengths follow), the four patterns' lanes, the kit, then each
+                    * pattern's lanes' weak and strong steps (on steps only). A track whose TRAK has an outside drum's lanes: no kit */
+            const int kit = kit_ok && !trak_lanes(a, t);
+            int q, st = 0;
+            for (q = 0; q < NPAT; q++) for (l = 0; l < K_LANES; l++) st |= (a->lane_lv[t][q][l][0] | a->lane_lv[t][q][l][1]) & k_lanes(a, t, q)[l];
+            wtag(w, TAG('D', 'R', 'M', '2')); w16(w, (unsigned)(2 + NPAT * K_LANES * 2 + (kit ? K_LANES * K_LANE_VALS : 0) + (st ? NPAT * K_LANES * 4 : 0)));
+            w8(w, (unsigned)t); w8(w, (kit ? 1u : 0u) | (st ? 2u : 0u));
+            for (q = 0; q < NPAT; q++) for (l = 0; l < K_LANES; l++) w16(w, k_lanes(a, t, q)[l]);
+            if (kit) for (l = 0; l < K_LANES; l++) for (j = 0; j < K_LANE_VALS; j++) w8(w, (unsigned)clampi(a->lane_p[t][l][j], 0, 127));
+            if (st) for (q = 0; q < NPAT; q++) for (l = 0; l < K_LANES; l++) {
+                const uint16_t on = k_lanes(a, t, q)[l];
+                w16(w, a->lane_lv[t][q][l][0] & on); w16(w, a->lane_lv[t][q][l][1] & on);
+            }
+        }
+}
+static void wseq_cond(W *w, const KApp *a, int t)
+{
+    int j;
+        if (a->chance[t][0] | a->chance[t][1] | a->chance[t][2] | a->chance[t][3]) {   /* COND (2026-11-21; PROB before: 2 bits): the steps'
+                                                 * conditions, 4 bits a step, each pattern's; written only when a step has one */
+            wtag(w, TAG('C', 'O', 'N', 'D')); w16(w, COND_LEN);
+            w8(w, (unsigned)t);
+            for (j = 0; j < NPAT; j++) { w32(w, (uint32_t)a->chance[t][j]); w32(w, (uint32_t)(a->chance[t][j] >> 32)); }
+        }
+}
+static void wseq_pools(W *w, const KApp *a, int only_t)
+{
+    int i;
+    {   /* LOCK: the song's locks (after the tracks: their TRAK names each value), 4 bytes each: the step (at), track << 4 | lane, the
+         * value (its place in the track's TRAK; 250 the level, 251 the pan), the value + 128. HITX: a drum hit's timing, 3 bytes:
+         * the step, track << 4 | lane, KNote.fx. Only those of steps that sound; none: not written */
+        int nl = 0, nh = 0;
+        for (i = 0; i < a->n_locks; i++) nl += (only_t < 0 || a->locks[i].track == only_t) && keep_step(a, a->locks[i].track, a->locks[i].at, a->locks[i].lane);
+        for (i = 0; i < a->n_hitx; i++) nh += (only_t < 0 || a->hitx[i].track == only_t) && keep_step(a, a->hitx[i].track, a->hitx[i].at, a->hitx[i].lane);
+        if (nl) {
+            wtag(w, TAG('L', 'O', 'C', 'K')); w16(w, (unsigned)(nl * 4));
+            for (i = 0; i < a->n_locks; i++) {
+                const KLock *k = &a->locks[i];
+                if ((only_t >= 0 && k->track != only_t) || !keep_step(a, k->track, k->at, k->lane)) continue;
+                w8(w, k->at); w8(w, (unsigned)(k->track << 4 | (k->lane & 7u)));
+                w8(w, k->k == K_LOCK_LEVEL ? LOCK_FILE_LEVEL : k->k == K_LOCK_PAN ? LOCK_FILE_PAN : k->k); wbias(w, k->v);
+            }
+        }
+        if (nh) {
+            wtag(w, TAG('H', 'I', 'T', 'X')); w16(w, (unsigned)(nh * 3));
+            for (i = 0; i < a->n_hitx; i++) {
+                const KHitX *h = &a->hitx[i];
+                if ((only_t >= 0 && h->track != only_t) || !keep_step(a, h->track, h->at, h->lane)) continue;
+                w8(w, h->at); w8(w, (unsigned)(h->track << 4 | (h->lane & 7u))); w8(w, h->fx & 0x3Fu);
+            }
+        }
+    }
+}
 size_t k_song_save(const KApp *a, uint8_t *buf, size_t cap)
 {
     W w;
-    int t, s, l, i, j;
+    int t, i;
     size_t len_at;
     if (!a || !buf) return 0;
     w.b = buf; w.cap = cap; w.n = 0; w.ok = 1;
@@ -222,49 +305,41 @@ size_t k_song_save(const KApp *a, uint8_t *buf, size_t cap)
     w8(&w, (unsigned)clampi(a->bpm, 0, 255)); w8(&w, (unsigned)clampi(a->swing, 0, 255)); w8(&w, (unsigned)clampi(a->clock_src, 0, 255));
     w8(&w, a->mute & ((1u << K_TRACKS) - 1u)); w8(&w, a->solo & ((1u << K_TRACKS) - 1u));
     w8(&w, K_TRACKS);   /* the tracks of the device that saved it (a file without this byte: four) */
-    /* SONG */
-    {   /* SCNS: the tracks, the scenes up to the last with anything in it, a cell a nibble (0..3 a pattern, 4 none), two tracks a byte */
-        int rows = 0;
-        for (s = 0; s < K_SCENES; s++) for (t = 0; t < K_TRACKS; t++) if (a->song[s][t] < 4) rows = s + 1;
-        wtag(&w, TAG('S', 'C', 'N', 'S')); w16(&w, (unsigned)(2 + rows * ((K_TRACKS + 1) / 2)));
-        w8(&w, K_TRACKS); w8(&w, 0);   /* (a byte kept for later) */
-        for (s = 0; s < rows; s++) for (t = 0; t < K_TRACKS; t += 2)
-            w8(&w, (unsigned)((a->song[s][t] & 15u) | ((t + 1 < K_TRACKS ? a->song[s][t + 1] : 4u) & 15u) << 4));
+    {   /* SCN2 (2026-11-21): the scenes used, each its number, its tracks, a cell a nibble (0..3 a pattern, 4 a rest), two tracks a byte */
+        int s, used = 0;
+        for (s = 0; s < K_SCENES; s++) used += k_scene_used(a, s);
+        if (used) {
+            wtag(&w, TAG('S', 'C', 'N', '2')); w16(&w, (unsigned)(used * (2 + (K_TRACKS + 1) / 2)));
+            for (s = 0; s < K_SCENES; s++) {
+                if (!k_scene_used(a, s)) continue;
+                w8(&w, (unsigned)s); w8(&w, K_TRACKS);
+                for (t = 0; t < K_TRACKS; t += 2) {
+                    const unsigned c0 = a->scene[s][t] > 4 ? 4u : a->scene[s][t], c1 = t + 1 < K_TRACKS && a->scene[s][t + 1] <= 4 ? a->scene[s][t + 1] : 4u;
+                    w8(&w, c0 | c1 << 4);
+                }
+            }
+        }
+    }
+    {   /* CHAN: the chain's entries (scene, bars) and its end (0 Stop, 1 Loop) */
+        const int n = k_chain_len(a);
+        if (n || a->chain_loop) {
+            wtag(&w, TAG('C', 'H', 'A', 'N')); w16(&w, (unsigned)(1 + n * 2 + 1));
+            w8(&w, (unsigned)n);
+            for (i = 0; i < n; i++) { w8(&w, a->chain[i].scene); w8(&w, a->chain[i].bars); }
+            w8(&w, a->chain_loop ? 1u : 0u);
+        }
     }
     wname(&w, a->song_name);
     for (t = 0; t < K_TRACKS; t++) {
         wtrak(&w, a, t, t);
-        {   /* ROLL: the track's notes, those there only (pattern << 4 | step, length, note, velocity) */
-            int c = 0;
-            for (i = 0; i < K_ROLL_NOTES; i++) c += a->roll[t][i].len != 0;
-            wtag(&w, TAG('R', 'O', 'L', 'L')); w16(&w, (unsigned)(2 + c * 4));
-            w8(&w, (unsigned)t); w8(&w, (unsigned)c);
-            for (i = 0; i < K_ROLL_NOTES; i++) {
-                const KNote *n = &a->roll[t][i];
-                if (!n->len) continue;
-                w8(&w, n->at); w8(&w, n->len); w8(&w, n->note & 127u); w8(&w, n->vel & 127u);
-            }
-        }
-        {   /* pattern A's lanes (as before), DRUM's kit, then B C D's (2026-11-12). A track whose TRAK has an outside drum's lanes:
-             * the four patterns' alone (the kit, not in use, is not kept: a song keeps the engine in use's, 2026-11-12) */
-            const int kit = !trak_lanes(a, t);
-            wtag(&w, TAG('D', 'R', 'U', 'M')); w16(&w, 1 + K_LANES * 2 + (kit ? K_LANES * K_LANE_VALS : 0) + 3 * K_LANES * 2);
-            w8(&w, (unsigned)t);
-            for (l = 0; l < K_LANES; l++) w16(&w, k_lanes(a, t, 0)[l]);
-            if (kit) for (l = 0; l < K_LANES; l++) for (j = 0; j < K_LANE_VALS; j++) w8(&w, (unsigned)clampi(a->lane_p[t][l][j], 0, 127));
-            for (j = 1; j < 4; j++) for (l = 0; l < K_LANES; l++) w16(&w, k_lanes(a, t, j)[l]);
-        }
+        wseq_notes(&w, a, t, 1);
         wprms(&w, a, t, t, ALL_PAGES);   /* PRMS: only what differs from the default */
-        if (a->chance[t][0] | a->chance[t][1] | a->chance[t][2] | a->chance[t][3]) {   /* PROB (2026-11-12): the steps' chances, 2 bits a step,
-                                                 * each pattern's; written only when a step has one (a song without it: always) */
-            wtag(&w, TAG('P', 'R', 'O', 'B')); w16(&w, 1 + 4 * 4);
-            w8(&w, (unsigned)t);
-            for (j = 0; j < 4; j++) w32(&w, a->chance[t][j]);
-        }
+        wseq_cond(&w, a, t);
 #if K_WITH_SAMPLES
         wsmpl(&w, t, t);
 #endif
     }
+    wseq_pools(&w, a, -1);
     return finish(&w, buf, cap, len_at);
 }
 
@@ -286,10 +361,63 @@ static uint32_t song_uid(uint32_t u)
     default: return u;
     }
 }
+/* (2026-11-26, the engines' brush-up) A track saved by Retro, Trio, Phase or Lofi at version 1
+ * plays at version 2 as it did: the values whose curves changed are moved to where the new curve gives the old sound. Retro's and
+ * Trio's RES (k now exponential over 40; Trio's old top was 120), their KTR (127 now follows the keys fully: the old v is v x 27 / 64),
+ * Phase's DCW1 / DCW2 on a bent wave (the bend now exponential: matched at the DCW envelope's default sustain, 50), Lofi's SRATE (the
+ * hold now (v x 15 + 126) / 127, was v / 8: the middle of the old hold's values). Only the values read from the file (got): those
+ * left out take the new defaults, which already sound as the old ones did. */
+static const uint8_t V1_RES_RETRO[128] = {
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+    32, 33, 34, 35, 36, 37, 38, 39, 40, 40, 41, 41, 42, 42, 42, 43, 43, 44, 44, 45, 45, 45, 46, 46, 47, 47, 48, 48, 49, 49, 50, 50,
+    51, 51, 52, 52, 53, 54, 54, 55, 55, 56, 56, 57, 58, 58, 59, 60, 60, 61, 62, 62, 63, 64, 65, 65, 66, 67, 68, 68, 69, 70, 71, 72,
+    73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 84, 85, 86, 87, 89, 90, 92, 93, 95, 97, 98, 100, 102, 104, 107, 109, 111, 114, 117, 120, 123, 127,
+};
+static const uint8_t V1_RES_TRIO[128] = {
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+    32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 41, 42, 42, 43, 43, 44, 44, 45, 45, 46, 47, 47, 48, 48, 49, 50, 50, 51, 51, 52, 53, 53,
+    54, 55, 55, 56, 57, 58, 58, 59, 60, 61, 61, 62, 63, 64, 65, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 82,
+    83, 84, 85, 86, 88, 89, 91, 92, 93, 95, 97, 98, 100, 102, 103, 105, 107, 109, 111, 114, 116, 118, 121, 124, 126, 126, 126, 126, 126, 126, 126, 126,
+};
+static const uint8_t V1_DCW[128] = {
+    0, 0, 1, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 8, 8, 8, 9, 9, 9,
+    10, 10, 10, 11, 11, 11, 11, 12, 12, 12, 13, 13, 13, 14, 14, 14, 15, 15, 16, 16, 16, 17, 17, 17, 18, 18, 18, 19, 19, 19, 20, 20,
+    21, 21, 21, 22, 22, 22, 23, 23, 24, 24, 24, 25, 25, 25, 26, 26, 27, 27, 27, 28, 28, 29, 29, 30, 30, 30, 31, 31, 32, 32, 33, 33,
+    33, 34, 34, 35, 35, 36, 36, 37, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 45, 45, 46, 46, 47, 47, 48, 49,
+};
+static const uint8_t V1_SRATE[128] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 5, 5, 5, 5, 5, 5, 5, 5, 13, 13, 13, 13, 13, 13, 13, 13, 21, 21, 21, 21, 21, 21, 21, 21,
+    30, 30, 30, 30, 30, 30, 30, 30, 38, 38, 38, 38, 38, 38, 38, 38, 47, 47, 47, 47, 47, 47, 47, 47, 55, 55, 55, 55, 55, 55, 55, 55,
+    64, 64, 64, 64, 64, 64, 64, 64, 72, 72, 72, 72, 72, 72, 72, 72, 81, 81, 81, 81, 81, 81, 81, 81, 89, 89, 89, 89, 89, 89, 89, 89,
+    98, 98, 98, 98, 98, 98, 98, 98, 106, 106, 106, 106, 106, 106, 106, 106, 115, 115, 115, 115, 115, 115, 115, 115, 123, 123, 123, 123, 123, 123, 123, 123,
+};
+static void trak_v1(KApp *a, int t, int e, uint32_t got)
+{
+    const KEngine *en = k_engine_at(e);
+    const uint32_t u = en->uid;
+    int i;
+    for (i = 0; i < en->nparams; i++) {
+        const char *l = en->edit[i].label;
+        KVal *v = &a->params[t][K_PAGE_SOUND][4 + i];
+        const int x = clampi(*v, 0, 127);
+        if (!(got >> i & 1u)) continue;
+        if (u == K_UID('K', 'A', 'N', 'L') || u == K_UID('K', 'T', 'R', 'I')) {
+            if (!strcmp(l, "RES")) *v = (KVal)(u == K_UID('K', 'A', 'N', 'L') ? V1_RES_RETRO[x] : V1_RES_TRIO[x]);
+            else if (!strcmp(l, "KTR")) *v = (KVal)((x * 27 + 32) / 64);
+        } else if (u == K_UID('K', 'P', 'H', 'S')) {
+            if (!strcmp(l, "DCW1") || !strcmp(l, "DCW2")) {
+                const int w = a->params[t][K_PAGE_SOUND][4 + i - 2];   /* (its line's WAVE, two before it) */
+                if (w < 5) *v = (KVal)V1_DCW[x];                     /* (RSAW RTRI RTRP: DCW is their ratio, unchanged) */
+            }
+        } else if (u == K_UID('K', 'L', 'O', 'F') && !strcmp(l, "SRATE")) *v = (KVal)V1_SRATE[x];
+    }
+}
+
 /* TRAK into track t; whole: also its colour and the pattern in use (a song; a preset keeps the track's) */
 static void load_trak_to(KApp *a, int t, const uint8_t *p, size_t len, int whole)
 {
     int e, n, i, k, newer;
+    uint32_t got = 0;
     const uint8_t *q;
     if (len < 9) return;
     e = k_engine_find(song_uid(r32(p + 1)));
@@ -299,6 +427,7 @@ static void load_trak_to(KApp *a, int t, const uint8_t *p, size_t len, int whole
     if (whole) {
         a->tcolor[t] = clampi(p[6], 0, K_PALETTE - 1);
         a->pattern[t] = clampi(p[7], 0, NPAT - 1);
+        a->pat_next[t] = 0;   /* (what waited for the bar is let go) */
     }
     n = p[8];
     q = p + 9;
@@ -323,9 +452,11 @@ static void load_trak_to(KApp *a, int t, const uint8_t *p, size_t len, int whole
         for (i = 0; i < k_engine_at(e)->nparams; i++)
             if (k_param_id(k_engine_at(e)->edit[i].label) == id) {
                 a->params[t][K_PAGE_SOUND][4 + i] = k_param_clamp(&k_engine_at(e)->edit[i], unbias(q[2]));
+                got |= 1u << i;
                 break;
             }
     }
+    if (n && p[5] < 2 && e < K_ENGINE_COUNT) trak_v1(a, t, e, got);   /* (a built-in engine's values from before its version 2) */
     {   /* an outside drum's lanes (2026-11-12): m, then each lane's m values of the first m parameters above (q: there) */
         const size_t at = 9 + (size_t)p[8] * 3u;
         const int m = at < len ? p[at] : 0;
@@ -355,7 +486,90 @@ static void load_trak_to(KApp *a, int t, const uint8_t *p, size_t len, int whole
         }
     }
 }
-static void load_trak(KApp *a, const uint8_t *p, size_t len) { if (len >= 9 && p[0] < K_TRACKS) load_trak_to(a, p[0], p, len, 1); }
+/* the ids a song's TRAK gave each track's values, in their order: a lock names its value by its place there (LOCK) */
+static uint16_t ld_ids[K_TRACKS][K_ENGINE_PARAMS];
+static uint8_t ld_n[K_TRACKS];
+static void load_trak(KApp *a, const uint8_t *p, size_t len)
+{
+    int k;
+    if (len < 9 || p[0] >= K_TRACKS) return;
+    load_trak_to(a, p[0], p, len, 1);
+    ld_n[p[0]] = 0;
+    for (k = 0; k < p[8] && k < K_ENGINE_PARAMS && 9 + (size_t)k * 3 + 3 <= len; k++) ld_ids[p[0]][k] = (uint16_t)r16(p + 9 + 3 * k);
+    ld_n[p[0]] = (uint8_t)k;
+}
+/* ROL2 (format 2): as ROLL, a note's bit 7 saying a byte of its timing follows */
+static void load_rol2(KApp *a, const uint8_t *p, size_t len)
+{
+    int t, i, c;
+    size_t q = 2;
+    if (len < 2 || p[0] >= K_TRACKS) return;
+    t = p[0]; c = p[1];
+    memset(a->roll[t], 0, sizeof a->roll[t]);
+    for (i = 0; i < NPAT; i++) a->steps[t][i] = 0;
+    for (i = 0; i < c && q + 4 <= len; i++) {
+        const uint8_t *n = p + q;
+        const int fx = (n[2] & 0x80u) && q + 5 <= len ? n[4] & 0x3F : 0;
+        q += (n[2] & 0x80u) ? 5 : 4;
+        if ((n[0] >> 4) < NPAT && n[1]) {
+            const int sl = k_roll_add(a, t, n[0] >> 4, n[0] & 15, n[2] & 127, n[1], n[3] & 127);
+            if (sl >= 0) a->roll[t][sl].fx = (uint8_t)(K_FX_NUDGE(fx) < K_NUDGE_MIN ? K_FX_MAKE(K_NUDGE_MIN, K_FX_RATCHET(fx)) : fx);   /* (-8 .. -6: as early as it goes) */
+        }
+    }
+}
+/* DRM2 (format 2): flags, the four patterns' lanes, DRUM's kit (flag 1), the strengths (flag 2) */
+static void load_drm2(KApp *a, const uint8_t *p, size_t len)
+{
+    int t, l, j, q;
+    const uint8_t *d;
+    if (len < 2 + NPAT * K_LANES * 2 || p[0] >= K_TRACKS) return;
+    t = p[0];
+    d = p + 2;
+    for (q = 0; q < NPAT; q++) for (l = 0; l < K_LANES; l++, d += 2) a->lane_pat[t][q][l] = (uint16_t)r16(d);
+    memcpy(a->lane_on[t], a->lane_pat[t][a->pattern[t] & 3], sizeof a->lane_on[t]);   /* (TRAK, before, set the pattern) */
+    if ((p[1] & 1u) && (size_t)(d - p) + K_LANES * K_LANE_VALS <= len)
+        for (l = 0; l < K_LANES; l++) for (j = 0; j < K_LANE_VALS; j++, d++) a->lane_p[t][l][j] = clampi(*d, 0, !j ? K_DRUM_PIECES - 1 : j >= K_LANE_ENV ? 100 : 127);
+    if ((p[1] & 2u) && (size_t)(d - p) + NPAT * K_LANES * 4 <= len)
+        for (q = 0; q < NPAT; q++) for (l = 0; l < K_LANES; l++, d += 4) {
+            const uint16_t w = (uint16_t)r16(d), s2 = (uint16_t)(r16(d + 2) & ~w);   /* (both: weak) */
+            a->lane_lv[t][q][l][0] = w; a->lane_lv[t][q][l][1] = s2;
+        }
+}
+/* LOCK, HITX (format 2): the song's pools; a lock's value by its place in its track's TRAK (an engine here: by that id) */
+static void load_lock(KApp *a, const uint8_t *p, size_t len)
+{
+    size_t q;
+    for (q = 0; q + 4 <= len && a->n_locks < K_LOCKS; q += 4) {
+        const int at = p[q], t = p[q + 1] >> 4, lane = p[q + 1] & 7, code = p[q + 2];
+        int k = -1, i;
+        if (t >= K_TRACKS || (at >> 4) >= NPAT) continue;
+        if (code == LOCK_FILE_LEVEL) k = K_LOCK_LEVEL;
+        else if (code == LOCK_FILE_PAN) k = K_LOCK_PAN;
+        else if (code < K_ENGINE_PARAMS && k_track_missing(a, t)) k = code;   /* (a missing plugin's: as read, written back) */
+        else if (code < ld_n[t]) {
+            const KEngine *e = k_engine_at(a->sound[t]);
+            for (i = 0; i < e->nparams; i++) if (k_param_id(e->edit[i].label) == ld_ids[t][code]) { k = i; break; }
+        }
+        if (k < 0 || k_lock_find(a, t, at, lane, k) >= 0) continue;
+        {
+            int v = unbias(p[q + 3]);
+            if (k >= K_LOCK_LEVEL) v = clampi(v, 0, 100);
+            else if (!k_track_missing(a, t)) v = k_param_clamp(&k_engine_at(a->sound[t])->edit[k], v);
+            a->locks[a->n_locks++] = (KLock){(uint8_t)t, (uint8_t)at, (uint8_t)lane, (uint8_t)k, (int16_t)v};
+        }
+    }
+}
+static void load_hitx(KApp *a, const uint8_t *p, size_t len)
+{
+    size_t q;
+    for (q = 0; q + 3 <= len && a->n_hitx < K_HITX; q += 3) {
+        const int at = p[q], t = p[q + 1] >> 4, lane = p[q + 1] & 7, fx = p[q + 2] & 0x3F;
+        int i, dup = 0;
+        if (t >= K_TRACKS || (at >> 4) >= NPAT || !fx || K_FX_NUDGE(fx) < K_NUDGE_MIN) continue;
+        for (i = 0; i < a->n_hitx; i++) dup |= a->hitx[i].track == t && a->hitx[i].at == at && a->hitx[i].lane == lane;
+        if (!dup) a->hitx[a->n_hitx++] = (KHitX){(uint8_t)t, (uint8_t)at, (uint8_t)lane, (uint8_t)fx};
+    }
+}
 /* STEP (songs before the piano roll's chords, 2026-11-08): a note a step, the same in the four patterns, where a pattern's bit
  * is on; read into the track's notes */
 static void load_step(KApp *a, const uint8_t *p, size_t len)
@@ -496,12 +710,13 @@ int k_song_load(KApp *a, const uint8_t *buf, size_t n)
     unsigned lay = a->lay;
     uint8_t set_v[K_SETTINGS];
     memcpy(set_v, a->set_v, sizeof set_v);   /* (the settings are the device's, and one changed and not yet kept) */
-    const uint8_t set_pending = a->set_pending;
+    const uint8_t set_pending = a->set_pending, link_mark = a->link_mark;   /* (linked: the device's, the link goes on) */
     shown = a->shown; battery = a->battery; charging = a->charging; master = a->master; octave = a->octave; clock_ms = a->clock_ms;
     k_init_released(a);   /* (a note held through the load: let go, not left ringing) */
     a->lay = lay;   /* (the device's: how its screen joins pages) */
     memcpy(a->set_v, set_v, sizeof set_v);
     a->set_pending = set_pending;
+    a->link_mark = link_mark;
     a->clock_ms = clock_ms;
     a->charging = charging != 0;
     k_set_battery(a, battery, charging);
@@ -511,6 +726,7 @@ int k_song_load(KApp *a, const uint8_t *buf, size_t n)
 #if K_WITH_SAMPLES
     k_smp_clear_all();   /* (a song's tracks have no sample but what its SMPL chunks give them) */
 #endif
+    memset(ld_n, 0, sizeof ld_n);
     for (pos = HDR; pos < end;) {
         uint32_t tag;
         const uint8_t *d = buf + pos + CH_HDR;
@@ -523,26 +739,49 @@ int k_song_load(KApp *a, const uint8_t *buf, size_t n)
             const KParamDesc *c = k_page_desc(K_PAGE_CLOCK);
             a->bpm = k_param_clamp(&c[0], d[0]); a->swing = k_param_clamp(&c[1], d[1]); a->clock_src = k_param_clamp(&c[2], d[2]);
             a->mute = (uint8_t)(d[3] & ((1u << K_TRACKS) - 1u)); a->solo = (uint8_t)(d[4] & ((1u << K_TRACKS) - 1u));
-        } else if (tag == TAG('S', 'C', 'N', 'S') && len >= 2) {   /* the tracks that saved it, a byte kept, two cells a byte (the rows: what the length holds) */
-            const size_t tr = d[0] ? d[0] : 1, bpr = (tr + 1) / 2, rows = (len - 2) / bpr, cols = tr < K_TRACKS ? tr : K_TRACKS;
-            size_t s, t;
-            memset(a->song, 4, sizeof a->song);
-            for (s = 0; s < rows && s < K_SCENES; s++) for (t = 0; t < cols; t++)
-                a->song[s][t] = (uint8_t)clampi((d[2 + s * bpr + t / 2] >> ((t & 1) * 4)) & 15, 0, 4);
-        } else if (tag == TAG('S', 'O', 'N', 'G') && len >= 8) {   /* (the older chunk: eight scenes, a byte a track of the device that saved it) */
-            const size_t stride = len / 8, cols = stride < K_TRACKS ? stride : K_TRACKS;
-            size_t s, t;
-            memset(a->song, 4, sizeof a->song);
-            for (s = 0; s < 8; s++) for (t = 0; t < cols; t++) a->song[s][t] = (uint8_t)clampi(d[s * stride + t], 0, 4);
-        } else if (tag == TAG('T', 'R', 'A', 'K')) load_trak(a, d, len);
+        } else if (tag == TAG('S', 'C', 'N', '2')) {   /* the scenes used: number, tracks, two cells a byte (a track not in it rests) */
+            size_t q = 0;
+            while (q + 2 <= len) {
+                const size_t sc = d[q], tr = d[q + 1], nb = (tr + 1) / 2;
+                size_t t;
+                if (!tr || q + 2 + nb > len) break;
+                if (sc < K_SCENES) for (t = 0; t < K_TRACKS; t++)
+                    a->scene[sc][t] = (uint8_t)(t < tr ? clampi((d[q + 2 + t / 2] >> ((t & 1) * 4)) & 15, 0, 4) : K_SCENE_REST);
+                q += 2 + nb;
+            }
+        } else if (tag == TAG('C', 'H', 'A', 'N') && len >= 1) {   /* the chain: count, (scene, bars) each, its end (an entry of 0 bars ends it) */
+            size_t q, nn = d[0];
+            memset(a->chain, 0, sizeof a->chain);
+            for (q = 0; q < nn && q < K_CHAIN && 1 + q * 2 + 2 <= len && d[2 + q * 2]; q++) {
+                a->chain[q].scene = (uint8_t)clampi(d[1 + q * 2], 0, K_SCENES - 1);
+                a->chain[q].bars = (uint8_t)clampi(d[2 + q * 2], 1, K_CHAIN_BARS);
+            }
+            if (1 + nn * 2 < len) a->chain_loop = d[1 + nn * 2] ? 1 : 0;
+        } else if (tag == TAG('T', 'R', 'A', 'K')) load_trak(a, d, len);   /* (the old song's SCNS and SONG: skipped) */
         else if (tag == TAG('S', 'T', 'E', 'P')) load_step(a, d, len);
         else if (tag == TAG('R', 'O', 'L', 'L')) load_roll(a, d, len);
         else if (tag == TAG('D', 'R', 'U', 'M')) load_drum(a, d, len);
         else if (tag == TAG('P', 'R', 'M', 'S')) load_prms(a, d, len);
-        else if (tag == TAG('P', 'R', 'O', 'B') && len >= 1 + 4 * 4 && d[0] < K_TRACKS) { int q; for (q = 0; q < 4; q++) a->chance[d[0]][q] = r32(d + 1 + 4 * q); }
+        else if (tag == TAG('R', 'O', 'L', '2')) load_rol2(a, d, len);
+        else if (tag == TAG('D', 'R', 'M', '2')) load_drm2(a, d, len);
+        else if (tag == TAG('P', 'R', 'O', 'B') && len >= 1 + 4 * 4 && d[0] < K_TRACKS) {   /* (format 1: 2 bits a step, the chances alone) */
+            int q, st;
+            for (q = 0; q < 4; q++) { const uint32_t w = r32(d + 1 + 4 * q); a->chance[d[0]][q] = 0; for (st = 0; st < K_STEPS; st++) a->chance[d[0]][q] |= (uint64_t)(w >> (2 * st) & 3u) << (4 * st); }
+        } else if (tag == TAG('C', 'O', 'N', 'D') && len >= COND_LEN && d[0] < K_TRACKS) {
+            int q, st;
+            for (q = 0; q < NPAT; q++) {
+                uint64_t w = (uint64_t)r32(d + 1 + 8 * q) | (uint64_t)r32(d + 5 + 8 * q) << 32;
+                for (st = 0; st < K_STEPS; st++) if ((w >> (4 * st) & 15u) >= K_CONDS) w &= ~((uint64_t)15u << (4 * st));   /* (a condition not known here: always) */
+                a->chance[d[0]][q] = w;
+            }
+        }
+        else if (tag == TAG('L', 'O', 'C', 'K')) load_lock(a, d, len);
+        else if (tag == TAG('H', 'I', 'T', 'X')) load_hitx(a, d, len);
         else if (tag == TAG('N', 'A', 'M', 'E')) load_name(a->song_name, d, len);
         pos += CH_HDR + len;
     }
+    k_scene_find(a);   /* (the scene that sounds, if one does) */
+    k_hist_clear(a);   /* (D7: another song: nothing to go back to) */
     k_open_page(a, K_PAGE_MIXER);   /* opened on the mixer, HOME's first (the layout anew: the engines may have changed) */
     {   /* a plugin missing: said at once, as a DAW lists them on opening */
         int t;
@@ -583,7 +822,7 @@ size_t k_preset_save(const KApp *a, int t, const char *name, uint8_t *buf, size_
     }
     wprms(&w, a, t, 0, sound_mask());
 #if K_WITH_SAMPLES
-    if (k_engine_uid(a->sound[t]) == K_SAMPLER_UID) wsmpl(&w, t, 0);   /* (a Sampler's sound is its file too, 2026-11-19) */
+    if (K_UID_SAMPLED(k_engine_uid(a->sound[t]))) wsmpl(&w, t, 0);   /* (a Sampler's sound is its file too, 2026-11-19; the Granular's too) */
 #endif
     return finish(&w, buf, cap, len_at);
 }
@@ -665,4 +904,71 @@ size_t k_file_rename(uint8_t *buf, size_t n, size_t cap, const char *name)
         buf[end] = (uint8_t)c; buf[end + 1] = (uint8_t)(c >> 8);
     }
     return (size_t)end + CRCLEN;
+}
+
+/* ---- a track's sequence data alone, for the link: "KRSQ", the format, a length, the chunks of
+ * one track (ROL2 or DRM2 without the kit, COND, LOCK, HITX), a CRC-16. Loaded into a running app it replaces that track's notes, lanes,
+ * strengths, conditions, locks and hit timings and nothing else: not the sounds, the transport, the page, the other tracks ---- */
+size_t k_track_seq_save(const KApp *a, int t, uint8_t *buf, size_t cap)
+{
+    W w;
+    size_t len_at;
+    if (!a || !buf || t < 0 || t >= K_TRACKS) return 0;
+    w.b = buf; w.cap = cap; w.n = 0; w.ok = 1;
+    w8(&w, 'K'); w8(&w, 'R'); w8(&w, 'S'); w8(&w, 'Q');
+    w16(&w, K_SONG_FORMAT);
+    len_at = w.n; w16(&w, 0);
+    wseq_notes(&w, a, t, 0);
+    wseq_cond(&w, a, t);
+    wseq_pools(&w, a, t);
+    return finish(&w, buf, cap, len_at);
+}
+int k_track_seq_load(KApp *a, int t, const uint8_t *buf, size_t n)
+{
+    size_t pos, end;
+    int i, drum;
+    if (!a || !buf || t < 0 || t >= K_TRACKS) return K_SONG_ERR_ARG;
+    if (n < HDR + CRCLEN) return K_SONG_ERR_TRUNC;
+    if (buf[0] != 'K' || buf[1] != 'R' || buf[2] != 'S' || buf[3] != 'Q') return K_SONG_ERR_MAGIC;
+    if (r16(buf + 4) == 0 || r16(buf + 4) > K_SONG_FORMAT) return K_SONG_ERR_VERSION;
+    end = HDR + r16(buf + 6);
+    if (end + CRCLEN > n) return K_SONG_ERR_TRUNC;
+    if (crc16(buf, end) != (uint16_t)r16(buf + end)) return K_SONG_ERR_CRC;
+    for (pos = HDR; pos < end;) {   /* (the chunks tile the payload) */
+        if (end - pos < CH_HDR) return K_SONG_ERR_TRUNC;
+        pos += CH_HDR + r16(buf + pos + 4);
+        if (pos > end) return K_SONG_ERR_TRUNC;
+    }
+    drum = song_drum(a, t);
+    /* the track's own data out, then what came in */
+    memset(a->roll[t], 0, sizeof a->roll[t]);
+    for (i = 0; i < NPAT; i++) { a->steps[t][i] = 0; a->chance[t][i] = 0; }
+    memset(a->lane_pat[t], 0, sizeof a->lane_pat[t]);
+    memset(a->lane_lv[t], 0, sizeof a->lane_lv[t]);
+    for (i = 0; i < a->n_locks;) if (a->locks[i].track == t) a->locks[i] = a->locks[--a->n_locks]; else i++;
+    for (i = 0; i < a->n_hitx;) if (a->hitx[i].track == t) a->hitx[i] = a->hitx[--a->n_hitx]; else i++;
+    memset(ld_n, 0, sizeof ld_n);
+    if (!k_track_missing(a, t)) {   /* (a lock's value is named by its place in the engine's parameters: here, this engine's) */
+        const KEngine *e = k_engine_at(a->sound[t]);
+        ld_n[t] = (uint8_t)(e->nparams < K_ENGINE_PARAMS ? e->nparams : K_ENGINE_PARAMS);
+        for (i = 0; i < ld_n[t]; i++) ld_ids[t][i] = (uint16_t)k_param_id(e->edit[i].label);
+    }
+    for (pos = HDR; pos < end;) {
+        const uint32_t tag = TAG(buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]);
+        const uint8_t *d = buf + pos + CH_HDR;
+        const size_t len = r16(buf + pos + 4);
+        if (tag == TAG('R', 'O', 'L', '2') && !drum) load_rol2(a, d, len);
+        else if (tag == TAG('D', 'R', 'M', '2') && drum) load_drm2(a, d, len);
+        else if (tag == TAG('C', 'O', 'N', 'D') && len >= COND_LEN && d[0] == t) {
+            int q, st;
+            for (q = 0; q < NPAT; q++) {
+                uint64_t w = (uint64_t)r32(d + 1 + 8 * q) | (uint64_t)r32(d + 5 + 8 * q) << 32;
+                for (st = 0; st < K_STEPS; st++) if ((w >> (4 * st) & 15u) >= K_CONDS) w &= ~((uint64_t)15u << (4 * st));
+                a->chance[t][q] = w;
+            }
+        } else if (tag == TAG('L', 'O', 'C', 'K')) load_lock(a, d, len);
+        else if (tag == TAG('H', 'I', 'T', 'X')) load_hitx(a, d, len);
+        pos += CH_HDR + len;
+    }
+    return K_SONG_OK;
 }

@@ -13,8 +13,8 @@
 #define KREISEL_PLUGIN_UI_H
 #include <stdint.h>
 
-#define K_HOST_API_VERSION 1
-#define K_PLUGIN_EXT_VERSION 1
+#define K_HOST_API_VERSION 2     /* 2 (interface 1.5): part_mem */
+#define K_PLUGIN_EXT_VERSION 4   /* 2 (interface 1.5): presets; 3 (1.6): long_name; 4 (1.9): voices */
 
 /* The kinds of screen (a layout says which it is for: a mask). SQUARE: the FM-1's 240 x 240. SMALL: wide and short, about 320 x
  * 170 .. 200 (the Cardputer Zero, the H700 handhelds). LARGE: a desktop's window, a tablet. */
@@ -35,6 +35,11 @@ typedef struct KHostApi {
     uint8_t knobs;                   /* knobs it has (0: none; the FM-1: 4) */
     uint16_t screen_w, screen_h;     /* the screen in the UI's units */
     uint16_t input;                  /* K_IN_* */
+    /* (version 2, interface 1.5) the memory of the part an engine is called for (`part`: the track_t * its DSP was given), K_PART_MEM
+     * bytes, 8-aligned, 0 if the engine asked for none (engine_t.mem 0). The track's while it has the engine: zeroed when the track
+     * turns to an engine that asks for memory, kept across notes, values and blocks. Call it from the DSP (it is a few instructions,
+     * no lock); an older host has no such field (size): then the engine plays without its part's state or refuses to sound */
+    void *(*part_mem)(const void *part);
 } KHostApi;
 
 /* The widgets. `param` is an index into the descriptor's edit[] (a picture's: its own number, given to draw). A widget bound to
@@ -58,7 +63,9 @@ enum {
     K_ST_NOLABEL = 4,   /* no label */
     K_ST_NOVALUE = 8,   /* no value text */
     K_ST_ACCENT = 16,   /* a label in the accent; a scope's line in the accent always */
-    K_ST_LARGE = 32     /* the larger font (a label, a value) */
+    K_ST_LARGE = 32,    /* the larger font (a label, a value) */
+    K_ST_SKIRT = 64     /* (interface 1.8) a knob as an instrument's: a big black knob, one pale pointer (no skirt since 2026-11-23); its rim
+                         * lit while the knobs hold it. An older host draws its plain knob */
 };
 typedef struct {
     uint8_t kind, style;            /* K_W_*, K_ST_* */
@@ -82,10 +89,16 @@ typedef struct {
 
 /* The colours a picture may use: the theme's */
 enum { K_COL_BG, K_COL_FAINT, K_COL_LINE, K_COL_MID, K_COL_TEXT, K_COL_ACCENT, K_COL_ALERT, K_COL_COUNT };
+/* (KDraw version 2, 2026-11-22) or a colour of its own: K_COL_RGB(r, g, b), each 0 .. 255, for what has a colour of its own whatever
+ * the theme (the wood of an instrument's cheeks). A host whose KDraw.version is 1 draws such a colour as K_COL_TEXT: ask the version
+ * first and keep to the theme's colours on an older host. The host's widgets stay in the theme. */
+#define K_DRAW_VERSION 2
+#define K_COL_RGB_FLAG 0x1000000
+#define K_COL_RGB(r, g, b) (K_COL_RGB_FLAG | (((r) & 255) << 16) | (((g) & 255) << 8) | ((b) & 255))
 /* What a picture draws with: its frame from (0, 0) to (w - 1, h - 1), clipped; integers only. A call past the frame's budget (a few
  * hundred a frame) does nothing: a picture can slow a frame, never stop it. */
 typedef struct KDraw {
-    uint16_t size, version;
+    uint16_t size, version;         /* sizeof(KDraw), K_DRAW_VERSION (1: the theme's colours only) */
     int16_t w, h;                   /* the frame */
     uint8_t screen;                 /* K_SCR_* */
     uint8_t lit;                    /* the knobs hold the parameters it shows (1), or another row (0) */
@@ -99,6 +112,15 @@ typedef struct KDraw {
 } KDraw;
 
 /* What a plugin adds beyond its sound (KPlugin.ext). Grows at its end only. */
+/* (interface 1.5) a factory preset of the plugin's own: a name, and its settings over the engine's defaults, words split by spaces,
+ * as the host's own factory presets are written (src/presets_factory.c): LABEL=V a parameter by its label (V a number or, for a
+ * list, one of its names), A= D= S= R= the amplitude envelope (0 .. 100), L.LABEL=V the LFO page's (RATE WAVE PHS FADE PIT FLT SHP
+ * AMP). PRESETS steps through them before the user's. A word that sets nothing is skipped (the plugin check counts them) */
+typedef struct KPreset {
+    const char *name;               /* about twelve letters */
+    const char *set;
+} KPreset;
+
 typedef struct KPluginExt {
     uint16_t size, version;         /* sizeof(KPluginExt), K_PLUGIN_EXT_VERSION */
     void (*attach)(const KHostApi *host);   /* at registration: what the device is (0: not wanted) */
@@ -106,7 +128,23 @@ typedef struct KPluginExt {
     uint8_t nlayouts;
     /* a picture (K_W_PICTURE): draw picture `id` from the values (the descriptor's edit[], as stored; n of them) */
     void (*draw)(const KDraw *g, int id, const int16_t *values, int n);
+    /* (version 2, interface 1.5) its factory presets (0: none) */
+    const KPreset *presets;
+    uint8_t npresets;
+    /* (version 3, interface 1.6) its full name, shown where a screen has room (a wide page's head, the engine list): "E.Piano"
+     * beside KEngine.name's "EPNO" (the cards' four letters). 0: the descriptor's name everywhere. ASCII, 1 .. 23 characters */
+    const char *long_name;
+    /* (version 4, interface 1.9) the most voices the part (`part`: the track_t * its DSP is given) plays now, as its values ask: a
+     * model that costs more than the plugin's `cost` on a device with little time (KHostApi.cost, .voices) plays fewer. 0: as
+     * engine_t.poly says (the device's voices). Asked at each note and once a block (a few instructions, from the audio: no lock);
+     * the voices over it are let go into their release, as the device's own load guard does */
+    uint8_t (*voices)(const void *part);
 } KPluginExt;
+/* (the host's) a plugin engine's factory presets: how many, the n-th (0 when there is none) */
+int k_plugin_preset_count(uint32_t uid);
+const KPreset *k_plugin_preset(uint32_t uid, int n);
+/* (the host's) an engine's name where there is room: a plugin's long_name, else (and every built-in engine's) its name */
+const char *k_engine_long_name(int engine);
 
 const KHostApi *k_host_api(void);                      /* the host's (always the same pointer) */
 void k_host_set_screen(int w, int h, unsigned input, int knobs);   /* the UI, at its start: the screen and the inputs */

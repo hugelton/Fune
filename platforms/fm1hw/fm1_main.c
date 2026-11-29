@@ -29,6 +29,19 @@
 #include "fm1_irq.h"
 #include "fm1_guard.h"
 #include "fm1_timer.h"
+#ifndef FM1_BOARD_SMK37
+/* The keys' strength (2026-11-21, the gap list's A1; the settings' Velocity, off by default: Fixed). With it on the scan reads the
+ * keys' analog rows (fm1_input.h's fm1_an: PA7, PA8, each key once in two frames, ~2.2 ms), a held key with its row driven, and
+ * keeps the lowest driven reading of each key since it went down: the harder, the lower (k_key_velocity). Only those readings
+ * count (an undriven one sees little but the diode). The top row (keys 20..26: no converter of its own, the probe) is not read:
+ * those keys play 100. A held key's column is dark on the ticks that read it (FM1_INPUT_LED_OK: an LED lifts the reading). */
+static volatile uint16_t key_an_min[27];
+static volatile uint8_t key_an_n[27];
+#define FM1_INPUT_DRIVE(col, rowbit) (FM1_KEYMAP[rowbit][col] >= 14 && ((fm1_in.notes >> (FM1_KEYMAP[rowbit][col] - 14)) & 1u))
+#define FM1_INPUT_LED_OK(col, rowbit) (!FM1_INPUT_DRIVE(col, rowbit))
+#define FM1_INPUT_ANALOG(col, rowbit, v, driven) do { const int k_ = FM1_KEYMAP[rowbit][col] - 14; \
+        if (k_ >= 0 && (driven)) { if ((uint16_t)(v) < key_an_min[k_]) key_an_min[k_] = (uint16_t)(v); if (key_an_n[k_] < 255u) key_an_n[k_]++; } } while (0)
+#endif
 #include "fm1_input.h"
 #include "fm1_adc.h"
 #include "fm1_audio.h"
@@ -46,6 +59,10 @@
 #define FELUCCA_UAC_DEEP 1                      /* a half more in the USB audio ring (4 KB, +5.8 ms): a render may take its whole time and the
                                                  * recording does not crackle (without it, over ~40 % load it could) */
 #endif
+#endif
+#ifdef KREISEL_FM1_USB_HOST                     /* a development build (build.sh, KREISEL_FM1_USB_HOST=1): the port as a USB-MIDI host, switched
+                                                 * from the console (host 1); every boot starts as a device. Not in the standard image */
+#define FELUCCA_USB_HOST 1
 #endif
 #include "usb.c"
 #include "ota.c"
@@ -425,8 +442,19 @@ void fm1_alnk0_irq(void)                   /* via isr_alnk0 (bsp/chip/fm1_isr.S)
             if (uac.feed)                                    /* the output to the computer, while it records: at full level, */
                 uac_tap(o, HALF_FRAMES);                     /* whatever the MASTER knob (the knob at 0 sent silence) */
 #endif
-            {   const int32_t mg = k_audio_master_q12(&audio);   /* MASTER: the headphones and the line out alone (k_audio_master_outside) */
-                if (mg < 4096)
+            {   static int32_t mg_was = -1;          /* MASTER: the headphones and the line out alone (k_audio_master_outside); */
+                const int32_t mg = k_audio_master_q12(&audio);   /* a move glides across the half buffer from the last gain (a step at the */
+                if (mg_was < 0) mg_was = mg;              /* buffer's edge crackled while the knob turned) */
+                if (mg != mg_was) {
+                    const int32_t step = ((mg - mg_was) << 8) / (int32_t)HALF_FRAMES;
+                    int32_t g = mg_was << 8;
+                    for (i = 0; i < HALF_WORDS; i += 2u) {
+                        g += step;
+                        o[i] = k_mulsh(o[i], g >> 8, 12);
+                        o[i + 1u] = k_mulsh(o[i + 1u], g >> 8, 12);
+                    }
+                    mg_was = mg;
+                } else if (mg < 4096)
                     for (i = 0; i < HALF_WORDS; i++)
                         o[i] = k_mulsh(o[i], mg, 12);
             }
@@ -626,6 +654,43 @@ static void keymap_init(void)
 
 static KApp app;
 static uint32_t notes_down;                 /* the keys last sent as down (bit n = note key n) */
+#ifndef FM1_BOARD_SMK37
+#define VEL_READS 2u                            /* driven readings of a key before its note goes (~4.4 ms after the press) */
+#define VEL_WAIT_MS 10u                         /* or this long, whatever was read (none: 100) */
+#define VEL_TOP 20u                             /* note keys 20..26, the top row: not read */
+static uint32_t vel_wait, vel_t0[27];           /* keys down whose note waits for its reading */
+static int32_t vel_key = -1, vel_raw = -1, vel_reads, vel_last = -1;   /* the last key's (the console's stat: key_*) */
+static int32_t master_raw = -1;                 /* the pot's last reading: the scan's slot starts from it */
+static int vel_on(void) { return app.set_v[K_SET_VELOCITY] != 0; }
+static void vel_scan(void)                      /* the scan's analog rows on or off as the setting says */
+{
+    uint32_t i;
+    if (vel_on() && !fm1_an.con) {
+        for (i = 0; i < 27u; i++) { key_an_min[i] = 1023u; key_an_n[i] = 0; }
+        fm1_an.master = (uint16_t)(master_raw >= 0 ? master_raw : 0);
+        fm1_an.probe = 0;
+        fm1_an.drive = 1;
+        fm1_an.con = (uint16_t)FM1_ADC_CON(7, 2);   /* (short enough to fit between two ticks: as the BSP's hwtest) */
+    } else if (!vel_on() && fm1_an.con) {
+        fm1_an.con = 0;
+        vel_wait = 0;
+    }
+}
+static void act(KActionType t, int a, int b, uint32_t now);
+/* the key's note down, with its strength */
+static void vel_send(uint32_t i, uint32_t now)
+{
+    const int32_t raw = i < VEL_TOP && key_an_n[i] ? (int32_t)key_an_min[i] : -1;
+    static int read_last = 0;                   /* the last strength a key's reading gave (0: none yet) */
+    int v = k_key_velocity(app.set_v[K_SET_VELOCITY], raw);
+    if (raw >= 0) read_last = v;
+    else if (i >= VEL_TOP && vel_on() && read_last) v = read_last;   /* the top row has no converter: it plays as hard as the last key read
+                                                *, not at a fixed 100 that stands out of a phrase */
+    vel_key = (int32_t)i; vel_raw = raw; vel_reads = key_an_n[i]; vel_last = v;
+    vel_wait &= ~(1u << i);
+    act(K_ACT_KEY, key_id[i], 1 | v << 8, now);
+}
+#endif
 static uint32_t btn_down;
 static uint8_t input_seen;                  /* something changed since the screen was last drawn */
 #ifndef KREISEL_FM1_BOOTCHECK
@@ -645,6 +710,10 @@ static void usb_midi_send(const uint8_t *m, int n)
     if (n < 1 || st < 0x80u || (st >= 0xF0u && st < 0xF8u)) return;   /* (channel messages, and the clock's realtime bytes: CIN F, a byte) */
     midi_out_event((st >> 4) | st << 8 | (uint32_t)(n > 1 ? m[1] : 0) << 16 | (uint32_t)(n > 2 ? m[2] : 0) << 24);
 }
+#ifdef KREISEL_FM1_USB_HOST                     /* the development host build: what the host said (UH_MSG_*), how many events came in, when it ends */
+static uint8_t host_log[12], host_n;
+static uint32_t host_until, host_events;
+#endif
 static void midi_service(void)
 {
     if (midi_in_overflow) {                     /* a broken stream: drop it all, stop what sounds */
@@ -657,6 +726,9 @@ static void midi_service(void)
         uint32_t src = midi_in_source[mi_r % MQ] ? midi_in_source[mi_r % MQ] : 1u, at_ms = midi_in_ms[mi_r % MQ];
         const uint8_t msg[3] = {(uint8_t)st, (uint8_t)(pkt >> 16 & 0x7Fu), (uint8_t)(pkt >> 24 & 0x7Fu)};
         mi_r++;
+#ifdef KREISEL_FM1_USB_HOST
+        if (usb_host_active()) host_events++;
+#endif
         /* a packet's message, through the input layer (kreisel_io.c, its FM-1 table: notes, the clock, CC 100 a page, CC 102 play) */
         k_io_midi(&app, (int)src, msg, st >= 0xF8u ? 1 : (st & 0xF0u) == 0xC0u || (st & 0xF0u) == 0xD0u ? 2 : 3, at_ms);
         input_seen = 1;
@@ -665,6 +737,8 @@ static void midi_service(void)
 
 
 static uint32_t last_input_ms;               /* the panel's last input (the LEDs' idle breath waits for quiet) */
+static uint8_t rec_home;   /* REC went down with HOME held (1; 2 once held long: forward) */
+static uint32_t rec_ms;    /* when that REC went down */
 static void act(KActionType t, int a, int b, uint32_t now)
 {
     k_dispatch(&app, (KAction){t, a, b, now});
@@ -681,26 +755,33 @@ static void btn_event(uint32_t i, int down, uint32_t now)
         else if (i == MB_HOME) act(K_ACT_HOME_DOWN, 0, 0, now);   /* a short press is HOME, held it opens the settings */
         else if (i == MB_SAVE) act(K_ACT_SAVE, 0, 0, now);   /* a menu row confirmed, or the SAVE page (songs, presets: fm1_store.c) */
         else if (i == MB_PLAY) act(K_ACT_PLAY, 0, 0, now);
-        else if (i == MB_REC) act(K_ACT_REC, 0, 0, now);
+        else if (i == MB_REC) { rec_home = app.home_held ? 1 : 0; rec_ms = now; act(K_ACT_REC, 0, 0, now); }   /* (HOME held: a step back) */
         else if (i == MB_OCTDN) act(K_ACT_OCTAVE_DELTA, -1, 0, now);
         else if (i == MB_OCTUP) act(K_ACT_OCTAVE_DELTA, 1, 0, now);
     } else if (g >= 0) {
         act(K_ACT_PAGE_GROUP_UP, g, 0, now);
     } else if (i == MB_HOME) {
         act(K_ACT_HOME_UP, 0, 0, now);
-    }
+    } else if (i == MB_REC) rec_home = 0;
 }
-/* one detent = one step, clockwise +; the mapping of the SDL panel (panel_wheel) */
+/* HOME + REC held 600 ms (D7): the press's step back and one more forward */
+static void rec_hold(uint32_t now)
+{
+    if (rec_home == 1 && app.home_held && now - rec_ms >= 600u) { rec_home = 2; act(K_ACT_REDO, 0, 0, now); act(K_ACT_REDO, 0, 0, now); }
+}
+/* one detent = one step, clockwise +; the mapping of the SDL panel (panel_wheel); K1..K4 as detents, the core sets their speed */
 static void enc_event(uint32_t e, int32_t s, uint32_t now)
 {
     if (e == ME_SELECT) act(K_ACT_SELECT_DELTA, s, 0, now);         /* SELECT: the cursor (clockwise: down, the next row); HOME held: the track */
     else if (e == ME_PRESETS) act(K_ACT_SOUND_DELTA, s, 0, now);    /* PRESETS: the user presets */
     else if (e == ME_ALGO) act(K_ACT_TYPE_DELTA, s, 0, now);        /* ALGORITHM: the engine, or the effect in hand on FX */
-    else if (e >= ME_K1 && e < ME_K1 + 4u) act(K_ACT_PARAM_DELTA, (int)(e - ME_K1), (int)s * 2, now);
+    else if (e >= ME_K1 && e < ME_K1 + 4u) act(K_ACT_KNOB_TURN, (int)(e - ME_K1), (int)s, now);
 }
 
+static void rec_hold(uint32_t now);
 static void poll_input(uint32_t now)
 {
+    rec_hold(now);
     uint32_t pr, i, cur, edges;
     int32_t s;
     pr = fm1_input_edges(0);
@@ -720,13 +801,26 @@ static void poll_input(uint32_t now)
     cur = fm1_in.notes;
     for (i = 0; i < NNOTE; i++) {
         uint32_t m = 1u << i;
+#ifndef FM1_BOARD_SMK37
+        if ((edges & m) && !(notes_down & m) && fm1_an.con) {   /* the strength read: the note waits for it (vel_send) */
+            vel_wait |= m; vel_t0[i] = now;
+            notes_down |= m;
+        } else
+#endif
         if ((edges & m) && !(notes_down & m)) {
             act(K_ACT_KEY, key_id[i], 1, now);
             notes_down |= m;
         }
+#ifndef FM1_BOARD_SMK37
+        if ((vel_wait & m) && (i >= VEL_TOP || key_an_n[i] >= VEL_READS || now - vel_t0[i] >= VEL_WAIT_MS || !(cur & m)))
+            vel_send(i, now);
+#endif
         if ((notes_down & m) && !(cur & m)) {
             act(K_ACT_KEY, key_id[i], 0, now);
             notes_down &= ~m;
+#ifndef FM1_BOARD_SMK37
+            key_an_min[i] = 1023u; key_an_n[i] = 0;   /* (the next press reads afresh) */
+#endif
         }
     }
     for (i = 0; i < 7u; i++)
@@ -751,9 +845,18 @@ static void poll_master(uint32_t now)
     if (now - last < 40u)
         return;
     last = now;
-    v = fm1_adc_read(FM1_ADC_MASTER);
+#ifndef FM1_BOARD_SMK37
+    if (fm1_an.con)
+        v = fm1_an.master;                      /* (the scan owns the converter: the pot comes from its slot) */
+    else
+#endif
+        v = fm1_adc_read(FM1_ADC_MASTER);
     if (v < 0)
         return;
+#ifndef FM1_BOARD_SMK37
+    master_raw = v;
+    vel_scan();                                 /* (after a reading: the scan's slot starts from it) */
+#endif
     v = master_of(v);
     if (v - app.master >= 2 || app.master - v >= 2 || (v == 0 && app.master != 0) || (v == 100 && app.master != 100))   /* (the ends: always reached, under the dead band too) */
         act(K_ACT_MASTER_DELTA, v - app.master, 0, now);
@@ -772,6 +875,16 @@ static void poll_battery(uint32_t now)
         return;
     tried = 1;
     last = now;
+#ifndef FM1_BOARD_SMK37
+    if (fm1_an.con) {                           /* the scan owns the converter: let it go for one reading */
+        const uint16_t con = fm1_an.con;
+        uint32_t n = 0;
+        fm1_an.con = 0;
+        while (fm1_an.pend && n++ < 100000u) {}  /* (taken at the next tick, 0.1 ms) */
+        b = fm1_adc_read(FM1_ADC_BATT);
+        fm1_an.con = con;
+    } else
+#endif
     b = fm1_adc_read(FM1_ADC_BATT);
     if (b <= 0)
         return;
@@ -869,6 +982,10 @@ static void leds_update(uint32_t now)
             (i == MB_HOME && (app.page == K_PAGE_HOME || app.page == K_PAGE_MIXER)) || (btn_down & (1u << i)))
             aim[i] = LV_FULL;
     }
+    {   /* REC as the undo has it (k_rec_led_level: K5 dim while a take can be undone) */
+        const int r = k_rec_led_level(&app, now);
+        if (r >= 0 && !(btn_down & (1u << MB_REC))) aim[MB_REC] = (uint8_t)r;
+    }
     {   /* the beat: PLAY (or its green LED) flashes as each one starts */
         static int beat_last = -1;
         static uint32_t beat_t;
@@ -895,21 +1012,23 @@ static void leds_update(uint32_t now)
     if (app.octave > 0) aim[MB_OCTUP] = (uint8_t)(app.octave >= 2 ? LV_FULL : LV_FULL / 3u);
     {   /* a yes or no waits: its keys blink, 0.3 s on, 0.3 s off (OCT+ yes, OCT- no; SAVE: overwrite?) */
         const int ask = k_asks(&app), on = (now / 300u) & 1u ? 0 : 1;
-        if (ask == K_ASK_OCT) { aim[MB_OCTUP] = on ? LV_FULL : 0; aim[MB_OCTDN] = on ? LV_FULL : 0; }
-        if (ask == K_ASK_SAVE) aim[MB_SAVE] = on ? LV_FULL : 0;
+        if (ask == K_ASK_DIALOG) { aim[MB_SAVE] = on ? LV_FULL : 0; aim[MB_HOME] = on ? LV_FULL : 0; }   /* (SAVE yes, HOME no: 2026-11-22) */
     }
     const int arp_on = !k_is_drum(&app, app.track) && app.params[app.track][K_PAGE_ARP][0] != 0;
     /* a drum track, on every page: its white keys are the lane's sixteen steps, in quarters of the light: a step on
      * 75 %, a step off dark but the beats' (1, 5, 9, 13) at 25 %; the step playing turns it over (on: dark, off: full) */
     const int drum = k_is_drum(&app, app.track);
     for (i = 0; i < NNOTE; i++) {
-        const int id = key_id[i];
+        const int id = key_id[i], glo = k_glo_key_level(&app, id);
+        if (glo >= 0) { aim[14u + i] = (uint8_t)glo; continue; }   /* GLO held: the scenes, the mutes and solos (k_glo_key_level; the keys held too) */
         if ((notes_down & (1u << i)) && !arp_on) { aim[14u + i] = LV_FULL; continue; }   /* (the arp on: the keys follow the note it plays, not the ones held) */
         if (drum && id < K_STEPS) {
             const int on = k_key_lit(&app, id);
             aim[14u + i] = (uint8_t)(k_key_playing(&app, id) ? (on ? 0u : LV_FULL) : on ? LV_FULL * 3u / 4u : (id & 3) == 0 ? LV_FULL / 4u : 0u);
         } else if (k_key_lit(&app, id))
             aim[14u + i] = LV_FULL;
+        else if (k_key_scale(&app, id))   /* SCL's QNT on: the scale's keys dim, its root brighter (2026-11-21) */
+            aim[14u + i] = (uint8_t)(k_key_scale(&app, id) == 2 ? LV_FULL / 3u : LV_FULL / 8u);
     }
     if (wave_on) {   /* the power-on wave over whatever else is lit */
         if (!wave_t0) wave_t0 = now ? now : 1u;
@@ -1146,7 +1265,7 @@ static void app_main(void)
     k_set_layout(&app, k_profile_layout(fm1_profile()));
     ui_mark = ui_mark_fm1;
     k_io_send_to(usb_midi_send);                /* the key bed's notes out over USB MIDI */
-    {   /* the room for the inserts and outside plugins: 44.1 kHz, 40 KB of state (K_FX_POOL_BYTES: a 0.27 s delay is 24 KB), 120 us a track a block (of 725), no FPU use */
+    {   /* the room for the inserts and outside plugins: 44.1 kHz, 40 KB of state (K_FX_POOL_BYTES: a 0.54 s delay at half rate is 24 KB), 120 us a track a block (of 725), no FPU use */
         static const KDeviceCaps caps = {44100u, 40960u, 120u, K_AUDIO_VOICES, 0u};
         k_plugin_set_caps(&caps);
     }
@@ -1197,6 +1316,15 @@ static void app_main(void)
         uint32_t now = ms, busy;
         static uint8_t slow_anim;
         fm1_wdt_feed();
+#ifdef KREISEL_FM1_USB_HOST
+        usb_host_task(now);                     /* (the host: finds and keeps a controller; before usb_retry, as its notes say) */
+        {
+            const uint32_t m = usb_host_message();
+            if (m && host_n < sizeof host_log) host_log[host_n++] = (uint8_t)m;   /* (read back by the console's host, once a device again) */
+            if (usb_host_active() && host_until && (int32_t)(now - host_until) >= 0) { host_until = 0; usb_host_switch(0); }
+            if (midi_usb_lost) midi_usb_lost = 0;   /* (held notes of the lost controller are not let go yet) */
+        }
+#endif
         usb_retry(now);
         if (usb.uboot_req) {                    /* the SysEx soft key */
             guard.pending = 0;

@@ -73,17 +73,32 @@ static void sk_knob(int cx, int cy, int pct, int bip, int lit, int hot)
         const uint32_t ring = (prof->input & K_IN_MOUSE) ? groove : lit ? SK_RING : k_mix(SK_PANEL, SK_RING, 40);
         g_knob(&cv, cx, cy, r + 2, pct, bip, hot ? SK_ARC : lit ? SK_ARC : k_mix(SK_PANEL, SK_ARC, 35), ring, lit ? sk.mark : k_mix(SK_PANEL, sk.mark, 40)); }
 }
-static int sk_pct(const KParamDesc *d, int v)
+int sk_pct(const KParamDesc *d, int v);
+/* K6: where item ti stood before this touch, a faint tick just outside the knob's ring at that value's
+ * angle (as g_knob's: 135 + 2.7 pct degrees), two pixels long */
+static void sk_ghost(const KApp *a, int ti, const KParamDesc *d, int kx, int ky)
+{
+    const int gv = k_ghost(a, ti, now);
+    int pct, rr;
+    uint32_t ph;
+    if (gv < 0) return;
+    pct = d ? sk_pct(d, gv) : gv;
+    pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+    ph = (uint32_t)(13500 + 270 * pct) * 119305u;
+    for (rr = sk_kr + 4; rr <= sk_kr + 5; rr++)
+        g_fill(&cv, kx + ((g_isin(ph + 0x40000000u) * rr + 8192) >> 14), ky + ((g_isin(ph) * rr + 8192) >> 14), 1, 1, ghost_col());
+}
+int sk_pct(const KParamDesc *d, int v)
 {
     if (d->fmt == KF_ENUM) { int nn = 0; while (d->names && d->names[nn]) nn++; return nn > 1 ? (k_param_clamp(d, v) - d->min) * 100 / (nn - 1) : 0; }
     return d->max > d->min ? (v - d->min) * 100 / (d->max - d->min) : 0;
 }
 /* the descriptor of item i of a synth page (SOUND, EDIT: the engine's; the host's pages have none: 0 .. 100) */
-static const KParamDesc *sk_desc(const KApp *a, KPage pg, int i)
+const KParamDesc *sk_desc(const KApp *a, KPage pg, int i)
 {
     const KEngine *en = k_engine_at(a->sound[a->track]);
     int k = pg == K_PAGE_SOUND ? i : pg == K_PAGE_EDIT ? en->page2 + i : -1;
-    if (pg == K_PAGE_LFO) return k_page_desc(K_PAGE_LFO) + (i >= 0 && i <= 8 ? i : 0);   /* (8: a drum track's LANE) */
+    if (pg == K_PAGE_LFO) { const int s = k_lfo_slot(a, i); return k_page_desc(K_PAGE_LFO) + (s >= 0 && s <= 15 ? s : 0); }   /* (8: a drum track's LANE; 9 .. 15 an engine's own targets) */
     return k >= 0 && k < en->nparams ? &en->edit[k] : 0;
 }
 /* a control of the panel: its label, a knob, its value under it. Its kind follows its descriptor: a switch for on / off, places
@@ -116,6 +131,17 @@ static void sk_label(const KApp *a, int ti, int x, int y, int w, const char *lab
         g_text_box(&cv, x, y, w, 15, GF_S, label, sk_row_text(), 0);
     } else g_text_box(&cv, x, y, w, 15, GF_S, label, ink, 0);
 }
+/* a control's value as text: ui_item_value's, but on a big screen's SOUND (K_LAY_SYNTH_ALL: EDIT's items shown on it, which SOUND
+ * gives no text) an EDIT item asked as EDIT's own, so OUT's LEVEL and VEL, ORGAN's PVOL ... show theirs. Never on the FM-1 */
+int sk_item_value(const KApp *a, KPage pg, int i, char *b, size_t n, const char **unit)
+{
+    const int r = ui_item_value(a, pg, i, b, n, unit);
+    if (!b[0] && pg == K_PAGE_SOUND && sk_base < 0 && (a->lay & K_LAY_SYNTH_ALL)) {
+        const KEngine *en = k_engine_at(a->sound[a->track]);
+        if (i >= en->page2) return ui_item_value(a, K_PAGE_EDIT, i - en->page2, b, n, unit);
+    }
+    return r;
+}
 void sk_control(KApp *a, KPage pg, int i, int cx, int ly, int ky, const char *label, int lit)
 {
     lit = lit && !mod_unused(a, pg, i);   /* a destination its engine does not read: dim */
@@ -126,7 +152,7 @@ void sk_control(KApp *a, KPage pg, int i, int cx, int ly, int ky, const char *la
     int hot = lit && (hot_param(a, ti) || touched_recent(a, ti)), v = k_param_get(a, pg, i), pct, bip, places = 0, q;
     uint32_t ink = hot ? SK_ARC : lit ? SK_INK : k_mix(SK_PANEL, SK_INK, 52);
     const uint32_t lab = !hot && lit && (prof->input & K_IN_MOUSE) ? k_mix(SK_PANEL, SK_INK, 68) : ink;   /* (a desktop: the label a step quieter than its value) */
-    ui_item_value(a, pg, i, val, sizeof val, &unit);
+    sk_item_value(a, pg, i, val, sizeof val, &unit);
     snprintf(vu, sizeof vu, "%s%s", val, d && d->fmt == KF_ENUM ? "" : unit);
     if (d && d->fmt == KF_ENUM && strlen(vu) > 2 && !strchr(vu, '&') && !strchr(vu, '%')) { int k2; for (k2 = 1; vu[k2]; k2++) if (vu[k2] >= 'A' && vu[k2] <= 'Z') vu[k2] = (char)(vu[k2] + 32); }   /* "Tri", "Notch"; LP stays */
     if (sk_side == 2) {   /* (the Zero's grid) the knob at the left of the cell, its label and its value one over the
@@ -147,6 +173,7 @@ void sk_control(KApp *a, KPage pg, int i, int cx, int ly, int ky, const char *la
             if (d) { pct = sk_pct(d, v); bip = (d->min < 0 && d->max > 0) || d->fmt == KF_LINK_FENV; }
             else { pct = v < 0 ? 0 : v > 100 ? 100 : v; bip = 0; }
             sk_knob(kx, ky, pct, bip, lit, hot);
+            sk_ghost(a, ti, d, kx, ky);
             g_text_box(&cv, tx, vy, tw, 15, GF_S, vu, ink, -1);
         }
         k_set_bounds(a, K_NODE_PARAM, ti, (KRect){x0, ly2 - 2, sk_cw, vy + 15 - (ly2 - 2)});
@@ -177,6 +204,7 @@ void sk_control(KApp *a, KPage pg, int i, int cx, int ly, int ky, const char *la
     if (sk_side) {   /* the knob at the left of the column, its value at its right */
         const int kx = cx - sk_cw / 2 + 4 + sk_kr, vx = kx + sk_kr + 5;
         sk_knob(kx, ky, pct, bip, lit, hot);
+        sk_ghost(a, ti, d, kx, ky);
         for (q = 0; q < places; q++) {
             const uint32_t ph = (uint32_t)((135 * (places - 1) + 270 * q) * 46603 / (places - 1)) << 8;
             const int rr = sk_kr + 3, dx = (g_isin(ph + 0x40000000u) * rr + 8192) >> 14, dy = (g_isin(ph) * rr + 8192) >> 14;
@@ -187,6 +215,7 @@ void sk_control(KApp *a, KPage pg, int i, int cx, int ly, int ky, const char *la
         return;
     }
     sk_knob(cx, ky, pct, bip, lit, hot);
+    sk_ghost(a, ti, d, cx, ky);
     if (ui_mark) ui_mark(22);
     for (q = 0; q < places; q++) {   /* a rotary switch's places */
         const uint32_t ph = (uint32_t)((135 * (places - 1) + 270 * q) * 46603 / (places - 1)) << 8;   /* 135 + 270 q / (places - 1) degrees (2^32 a turn) */
@@ -228,7 +257,8 @@ int sk_wave_i(int kind, int w, uint32_t t, uint32_t dcw)
         }
     }
     if (kind == 2) {   /* PHASE: a cosine through the bent phase */
-        const uint32_t d = 32768u - (dcw * 31719u >> 16), up = (uint32_t)p;   /* .5 - .484 dcw */
+        const uint32_t d = g_exp2(-(int32_t)((dcw > 65536u ? 65536u : dcw) * 1280u), 15), up = (uint32_t)p;   /* .5 x 2^(-5 dcw), as the engine
+                                                 * bends it (eng_kphase.c kphase_bend, 2026-11-26; it was .5 - .484 dcw) */
         uint32_t q;
         #define PDWI(x) ((x) < d ? (x) * 32768u / d : 32768u + ((x) - d) * 32768u / (65536u - d))
         switch (w) {
@@ -297,7 +327,7 @@ int sk_geom(void)
     if (cv.w == 240 && cv.h == 240) {   /* the FM-1: as hand-laid (header C, sk_c: the bar 17 down and 30 tall) */
         sg_x0 = 33; sg_cw = 56; sg_y0 = 49; sg_rp = 52; sg_kd = 27; sg_wd = 16; sg_wh = 34; sg_ww = 48; sg_mid = 16; sg_lane_h = 26;
         sg_bar_y = sk_c ? 17 : 27; sg_bar_h = sk_c ? 30 : 20; sg_fm1 = 1;
-        sk_cw = 56; sk_kr = 10; sk_gap = 1; ko_step = 7; sk_side = 0;
+        sk_cw = 56; sk_kr = 10; sk_gap = 1; sk_side = 0;
         return 1;
     }
 #ifndef KREISEL_BITMAP_FONT
@@ -312,9 +342,6 @@ int sk_geom(void)
         sk_kr = tall ? 9 : 7; sk_gap = tall ? 1 : 0; sk_cw = sg_cw; sk_side = !tall;   /* (short: label, then knob and value side by side) */
         sg_kd = 17 + sk_kr;   /* (the knob clear of the pill over it: ui_pill_check) */
         sg_wd = tall ? 16 : 13; sg_wh = sg_rp - sg_wd - 3; sg_mid = sg_rp / 4; sg_lane_h = sg_rp - sg_wd - 4;
-        ko_step = (whole.y + whole.h - 4 - (SK_LY(1) + 6) - 30) / 8;   /* (the bar, its cap and its footage in the well) */
-        if (ko_step < 3) ko_step = 3;
-        if (ko_step > 7) ko_step = 7;
         return 1;
     }
 #endif
@@ -673,34 +700,67 @@ static void ko_foot(int cx, int y, const char *f, uint32_t ink)   /* a footage: 
         ko_tiny(x + w - 3, y + 7, DEN[fr], ink);
     }
 }
-int ko_step = 7;   /* a drawbar's step, px (the Switch's: longer, switch_view_korgan) */
-void ko_drawbar(KApp *a, int i, int cx, int y0, int lit)   /* (dark shafts, short) */
+int ko_scale = 1;   /* the drawbars drawn s pixels a pixel (a big screen's: switch_view_korgan); 1 elsewhere */
+int ko_pitch = KO_PITCH;
+int ko_bar_h(void) { return 3 + ko_scale * (8 * ko_pitch + 16) + 14; }   /* a bar's height: the slot, the shaft out to 8, its cap and footage */
+/* the drawbar after Doctor Ivanov's design (at a 9 px pitch): a 14 px shaft,
+ * white edges, dark inside, white numbers 8..1 on it, so pulled out to v it shows the bottom v numbers (1 just above the cap), as a
+ * Hammond's; the cap a stepped side view */
+static const uint8_t KO_DIG[8][7] = {   /* the numbers 1..8, 6 x 7, the leftmost pixel in bit 5 */
+    {0x0C, 0x1C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C},   /* 1 */
+    {0x1E, 0x33, 0x03, 0x06, 0x0C, 0x18, 0x3F},   /* 2 */
+    {0x1E, 0x33, 0x03, 0x0E, 0x03, 0x33, 0x1E},   /* 3 */
+    {0x0E, 0x0E, 0x16, 0x16, 0x36, 0x3F, 0x06},   /* 4 */
+    {0x3F, 0x30, 0x3E, 0x03, 0x03, 0x33, 0x1E},   /* 5 */
+    {0x1E, 0x33, 0x30, 0x3E, 0x33, 0x33, 0x1E},   /* 6 */
+    {0x3F, 0x03, 0x03, 0x06, 0x0C, 0x18, 0x18},   /* 7 */
+    {0x1E, 0x33, 0x33, 0x1E, 0x33, 0x33, 0x1E}};  /* 8 */
+/* the cap, 14 x 16, its runs: W white, C the cap's colour, S its shade, D the dark (the shaft's inside) */
+static const char KO_CAP[16][15] = {
+    "WWWWWWWWWWWWWW", "WCCCCCCCCCCCCD", "WCCCCCCCCCCCCD", "WCCCCCCCCCCCCD", "WCCCCCCCCCCCCD", "WCCCCCCCCCCCCD",
+    "WWWWWWWWWWWWWD", "WWWWWWWWWWWWWD", "WWWWWWWWWWWWWD", "WWWCCCCCCCCSDD", "WWWCCCCCCCCDDD", "WWWCCCCCCCCDDD",
+    "WWWCCCCCCCCDDD", "WWWCCCCCCCCDDD", "WDDDDDDDDDDDDD", "WCCCCCCCCCCCCD"};
+static const uint32_t KO_BROWN_HI[8] = {0xAA4B0A, 0xA94806, 0xA94906, 0xAB4D0D, 0xAC5010, 0xAC5010, 0xAC5010, 0xAC5010};   /* (row 9, from x 3) */
+void ko_drawbar(KApp *a, int i, int cx, int y0, int lit)
 {
-    static const uint32_t CAP[9] = {0x6B3A1E, 0x6B3A1E, 0xF0EBE0, 0xF0EBE0, 0x1C1C1C, 0xF0EBE0, 0x1C1C1C, 0x1C1C1C, 0xF0EBE0};
-    const int v = k_param_get(a, K_PAGE_SOUND, i), k = i - 3, step = ko_step, hot = lit && (hot_param(a, i) || touched_recent(a, i));
-    const int len = (v < 0 ? 0 : v > 8 ? 8 : v) * step, cap = CAP[k] == 0xF0EBE0 ? 0x1C1C1C : 0xF0EBE0;
-    const uint32_t dim = KO_WELL, ink = hot ? 0xFFB347 : sk_in_row(a, i) ? sk_row_ink() : lit ? 0xF2E3C2 : k_mix(dim, 0xF2E3C2, 45);   /* (the row in hand: its footages in colour) */
-    int q;
-    char d[2] = {(char)('0' + (v < 0 ? 0 : v > 8 ? 8 : v)), 0};
-    g_rrect(&cv, cx - 9, y0, 18, 5, 2, 0x050403);   /* the slot in the panel */
-    if (len > 0) {   /* the shaft pulled out, as wide as the cap: dark, outlined, a tick a step */
-        const uint32_t edge = lit ? 0xD8CBB0 : k_mix(dim, 0xD8CBB0, 50);
-        g_fill(&cv, cx - 8, y0 + 3, 16, len, 0x0C0A08);
-        g_fill(&cv, cx - 8, y0 + 3, 1, len, edge);
-        g_fill(&cv, cx + 7, y0 + 3, 1, len, edge);
-        for (q = 1; q <= v; q++) g_fill(&cv, cx - 4, y0 + 3 + q * step - 2, 8, 1, edge);
+    static const uint32_t CAP[9] = {0xA84704, 0xA84704, 0xFFEFD1, 0xFFEFD1, 0x383431, 0xFFEFD1, 0x383431, 0x383431, 0xFFEFD1};
+    const int k = i - 3, p = ko_pitch, pad = (p - 7) / 2, hot = lit && (hot_param(a, i) || touched_recent(a, i));
+    const int s = ko_scale < 1 ? 1 : ko_scale, v = k_param_get(a, K_PAGE_SOUND, i), n = v < 0 ? 0 : v > 8 ? 8 : v, x0 = cx - 7 * s, len = n * p * s;
+    const uint32_t dim = KO_WELL, ink = hot ? 0xFFB347 : sk_in_row(a, i) ? sk_row_ink() : lit ? 0xF2E3C2 : k_mix(dim, 0xF2E3C2, 45);
+    const uint32_t W = hot ? 0xFFB347 : lit ? 0xFFFFFF : k_mix(dim, 0xFFFFFF, 55), D = lit ? 0x1F1A17 : k_mix(dim, 0x1F1A17, 55);
+    const uint32_t C = lit ? CAP[k] : k_mix(dim, CAP[k], 55), S = lit ? 0x412512 : k_mix(dim, 0x412512, 55);
+    int q, r, c;
+    g_rrect(&cv, cx - 7 * s - 2, y0, 14 * s + 4, 5, 2, 0x050403);   /* the slot in the panel */
+    if (len > 0) {   /* the shaft pulled out: its edges, its inside, a number a cell (n at the top .. 1 over the cap) */
+        g_fill(&cv, x0, y0 + 3, 2 * s, len, W);
+        g_fill(&cv, x0 + 12 * s, y0 + 3, 2 * s, len, W);
+        g_fill(&cv, x0 + 2 * s, y0 + 3, 10 * s, len, D);
+        for (q = 0; q < n; q++) {
+            const uint8_t *g = KO_DIG[n - q - 1];
+            for (r = 0; r < 7; r++) for (c = 0; c < 6; ) {   /* (a row's runs) */
+                int e = c;
+                if (!((g[r] >> (5 - c)) & 1u)) { c++; continue; }
+                while (e < 6 && ((g[r] >> (5 - e)) & 1u)) e++;
+                g_fill(&cv, x0 + (4 + c) * s, y0 + 3 + (q * p + pad + r) * s, (e - c) * s, s, W);
+                c = e;
+            }
+        }
     }
-    {   /* the cap: stepped, a narrow top over a full body, its value on it */
+    {   /* the cap under it */
         const int cy = y0 + 3 + len;
-        const uint32_t c = lit ? CAP[k] : k_mix(dim, CAP[k], 55);
-        g_rrect_a(&cv, cx - 8, cy + 3, 16, 13, 3, 0x000000, 90);   /* (cap and shaft 16 px) */
-        g_fill(&cv, cx - 5, cy, 10, 3, hot ? 0xFFB347 : c);
-        g_rrect_frame(&cv, cx - 8, cy + 2, 16, 12, 3, hot ? 0xFFB347 : c, c);
-        g_hline_a(&cv, cx - 5, cy + 3, 10, 0xFFFFFF, 45);
-        g_pix5(&cv, cx - 2, cy + 4, d, lit ? (uint32_t)cap : k_mix(c, (uint32_t)cap, 60), 1);
+        for (r = 0; r < 16; r++) for (c = 0; c < 14; ) {
+            const char ch = KO_CAP[r][c];
+            int e = c;
+            while (e < 14 && KO_CAP[r][e] == ch) e++;
+            g_fill(&cv, x0 + c * s, cy + r * s, (e - c) * s, s, ch == 'W' ? W : ch == 'C' ? C : ch == 'S' ? S : D);
+            c = e;
+        }
+        if (CAP[k] == 0xA84704)   /* (the brown caps' body: its top row lit, a little, from the left: d11) */
+            for (c = 0; c < 8; c++) g_fill(&cv, x0 + (3 + c) * s, cy + 9 * s, s, s, lit ? KO_BROWN_HI[c] : k_mix(dim, KO_BROWN_HI[c], 55));
+        g_fill(&cv, x0, cy + 16 * s, 14 * s, s, D);   /* (a dark line under the cap) */
     }
-    ko_foot(cx, y0 + 3 + 8 * step + 17, KO_FOOT[k], ink);   /* the footage under the bar */
-    k_set_bounds(a, K_NODE_PARAM, i, (KRect){cx - 10, y0, 20, 3 + 8 * step + 30});
+    ko_foot(cx, y0 + 3 + (8 * p + 16) * s + 1, KO_FOOT[k], ink);   /* the footage under the bar */
+    k_set_bounds(a, K_NODE_PARAM, i, (KRect){cx - 7 * s - 3, y0, 14 * s + 6, ko_bar_h()});
 }
 /* a sliding switch across, for a few names (ORGAN's PERC): its label at the left, a track with a place a name and the thumb on
  * the one set, the names under their places (the one set bright) */
@@ -739,6 +799,73 @@ void sk_switch_h(KApp *a, KPage pg, int i, int x, int ly, int w, const char *lab
 {
     sk_switch_at(a, pg, i, x, ly, x, ly + 20, w, label, shown, lit);
 }
+/* ORGAN's ROTARY after Doctor Ivanov's design (just turned: in the skin's line colour, orange, as the
+ * drawbars): a dark half disc, r px, its flat side at y base, the
+ * centre between columns cx - 1 and cx; a track across it, a cream ball on the speed set (0 S F, r / 2 apart), the names under it */
+#define KO_DOME 0x3D2719
+void ko_rotary_at(KApp *a, int i, int lx, int ly, int cx, int base, int r)
+{
+    static const char *const N[3] = {"0", "S", "F"};
+    const int v = k_param_clamp(sk_desc(a, K_PAGE_SOUND, i), k_param_get(a, K_PAGE_SOUND, i)), hot = hot_param(a, i) || touched_recent(a, i);
+    const int sp = r / 2, tt = base - (3 * r + 2) / 4;   /* the places apart; the ball's top */
+    int y, q;
+    if (lx < 0) sk_label(a, i, cx - r, ly, 2 * r, "Rotary", hot ? sk.line : SK_INK);   /* (centred over it) */
+    else if (sk_in_row(a, i)) { const int tw = g_text_w(GF_S, "Rotary"); sk_pill(lx - 2, ly + 1, tw + 8, tw, tw + 8, "Rotary"); g_text(&cv, lx + 2, ly, GF_S, "Rotary", sk_row_text()); }
+    else g_text(&cv, lx + 2, ly, GF_S, "Rotary", hot ? sk.line : SK_INK);
+    for (y = base - r; y < base; y++) {   /* the half disc, a row at a time (in half pixels: a pixel in when its centre is) */
+        const int d2 = 2 * (base - y) - 1, h = ((int)g_isqrt((uint32_t)(4 * r * r - d2 * d2)) + 1) / 2;
+        g_fill(&cv, cx - h, y, 2 * h, 1, KO_DOME);
+    }
+    g_fill(&cv, cx - sp - 1, tt + 4, 2 * sp + 2, 3, 0x0E0A09);   /* the track */
+    g_rrect(&cv, cx - sp - 5 + v * sp, tt, 10, 10, 5, hot ? sk.line : SK_INK);   /* the ball */
+    for (q = 0; q < 3; q++)
+        g_text_box(&cv, cx - sp + q * sp - 20, tt + 9, 40, 15, GF_S, N[q], q == v ? (hot ? sk.line : SK_INK) : k_mix(KO_DOME, SK_INK, 68), 0);
+    {
+        const int bx = lx < 0 ? cx - r : lx, by = ly;
+        k_set_bounds(a, K_NODE_PARAM, i, (KRect){bx, by, cx + r - bx, base - by});
+    }
+}
+/* ORGAN's VIB / CHO after Doctor Ivanov's design: a cream knob in a dark box, its pointer on the one set, the six around it as a
+ * Hammond's, clockwise V-1 C-1 V-2 C-2 V-3 C-3 (V-3 at the top); off: no pointer, none lit. The box 54 x 38 at (x, ty); its label
+ * centred over it (lx < 0) or at (lx, ly) */
+static const uint8_t KO_VC[6][7] = {   /* V C - 1 2 3, their rows, the leftmost pixel in the glyph's top bit (widths KO_VCW) */
+    {0x11, 0x11, 0x11, 0x0A, 0x0A, 0x04, 0x04}, {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E}, {0, 0, 0, 0x07, 0, 0, 0},
+    {0x01, 0x03, 0x05, 0x01, 0x01, 0x01, 0x01}, {0x06, 0x09, 0x01, 0x02, 0x04, 0x08, 0x0F}, {0x06, 0x09, 0x01, 0x06, 0x01, 0x09, 0x06}};
+static const uint8_t KO_VCW[6] = {5, 5, 3, 3, 4, 4};
+static void ko_vc_text(int x, int y, int vib, int n, uint32_t ink)   /* "V-n" or "C-n" */
+{
+    const int g3[3] = {vib ? 0 : 1, 2, 2 + n};
+    int k, r, c;
+    for (k = 0; k < 3; k++) {
+        const int g = g3[k], w = KO_VCW[g];
+        for (r = 0; r < 7; r++) for (c = 0; c < w; c++) if ((KO_VC[g][r] >> (w - 1 - c)) & 1u) g_fill(&cv, x + c, y + r, 1, 1, ink);
+        x += w + 1;
+    }
+}
+void ko_vibknob_at(KApp *a, int i, int lx, int ly, int x, int ty)
+{
+    /* per value (1 V1 .. 6 C3): the name's place from the knob's corner, the pointer's tip from its centre */
+    static const signed char P[6][4] = {{19, 14, 7, 4}, {-15, 14, -7, 4}, {2, -9, 0, -8}, {3, 20, 0, 8}, {-15, -3, -7, -4}, {19, -3, 7, -4}};
+    const int v = k_param_clamp(sk_desc(a, K_PAGE_SOUND, i), k_param_get(a, K_PAGE_SOUND, i)), hot = hot_param(a, i) || touched_recent(a, i);
+    const int X = x + 18, Y = ty + 10;   /* the knob's corner (18 px across) */
+    const uint32_t box = 0x382516, lit = hot ? sk.line : 0xF2E3C2;
+    int q, r;
+    if (lx < 0) sk_label(a, i, x, ly, 54, "Vib/Cho", hot ? sk.line : SK_INK);
+    else if (sk_in_row(a, i)) { const int tw = g_text_w(GF_S, "Vib/Cho"); sk_pill(lx - 2, ly + 1, tw + 8, tw, tw + 8, "Vib/Cho"); g_text(&cv, lx + 2, ly, GF_S, "Vib/Cho", sk_row_text()); }
+    else g_text(&cv, lx + 2, ly, GF_S, "Vib/Cho", hot ? sk.line : SK_INK);
+    g_rrect(&cv, x, ty, 54, 38, 4, box);
+    for (q = 0; q < 6; q++) ko_vc_text(X + P[q][0], Y + P[q][1], q < 3, q % 3 + 1, q + 1 == v ? lit : k_mix(box, 0xF2E3C2, 72));
+    for (r = 0; r < 18; r++) {   /* the knob: a disc, a row at a time */
+        const int d = 2 * r - 17, h = ((int)g_isqrt((uint32_t)(324 - d * d)) + 1) / 2;
+        g_fill(&cv, X + 9 - h, Y + r, 2 * h, 1, 0xF5E6C4);
+    }
+    if (v >= 1 && v <= 6) g_line(&cv, X + 8, Y + 8, X + 8 + P[v - 1][2], Y + 8 + P[v - 1][3], 2, 0x120C08);   /* the pointer */
+    {
+        const int bx = lx < 0 || lx > x ? x : lx, by = ly < ty ? ly : ty;
+        k_set_bounds(a, K_NODE_PARAM, i, (KRect){bx, by, x + 54 - bx, ty + 38 - by});
+    }
+}
+#ifndef KREISEL_BITMAP_FONT   /* (the old box: the Switch's and the web's ORGAN) */
 /* ORGAN's VIB / CHO: its name in a box (V1-V3 vibrato, C1-C3 chorus); the label
  * centred over the box (lx < 0) or at (lx, ly), at its left */
 void ko_vibcho_at(KApp *a, int i, int lx, int ly, int x, int ty, int w, int th)
@@ -757,11 +884,7 @@ void ko_vibcho_at(KApp *a, int i, int lx, int ly, int x, int ty, int w, int th)
         k_set_bounds(a, K_NODE_PARAM, i, (KRect){bx, by, x + w - bx, bottom - by});
     }
 }
-void ko_vibcho(KApp *a, int i, int x, int ly, int lit)
-{
-    (void)lit;
-    ko_vibcho_at(a, i, -1, ly, x, ly + 18, 52, 22);
-}
+#endif
 /* the wide screen's panel and its bar (wide_panel_view, and the 320 x 180 ORGAN): the engine "< NAME >" (SOUND, K1) or the
  * page, the preset at its right */
 void wide_head(KApp *a, KPage pg, int row, int mx, const KEngine *en, int t)
@@ -782,13 +905,15 @@ void wide_head(KApp *a, KPage pg, int row, int mx, const KEngine *en, int t)
         const int ew = (bw - 4) / 2, px = bx + ew + 4, pw = bw - ew - 4;   /* two boxes, half and half: the engine (or the page) and the preset */
         if (prof->input & K_IN_MOUSE) {   /* a desktop: the preset is in the header; the engine a raised box, its < > buttons joined to it */
             const int cb = 26, nw = 220, gx0 = wx + (whole.w - (nw + 2 * cb + 4)) / 2, face = (int)k_mix(sk.bar, 0xFFFFFF, 20);
-            const char *name = pg == K_PAGE_SOUND ? (mx ? gone_word(a, t) : en->name) : pg == K_PAGE_ENV1 ? "ENV" : pg == K_PAGE_LFO ? "LFO" : "EDIT";
+            const char *name = pg == K_PAGE_SOUND ? (mx ? gone_word(a, t) : k_engine_long_name(a->sound[t])) : pg == K_PAGE_ENV1 ? "ENV" : pg == K_PAGE_LFO ? "LFO" : "EDIT";
             (void)ew; (void)px; (void)pw;
             if (pg == K_PAGE_SOUND) {
                 g_raised(&cv, &th, gx0, by - 1, cb, bh + 2, 4, (uint32_t)face, 3);
                 g_raised(&cv, &th, gx0 + cb + 2 + nw + 2, by - 1, cb, bh + 2, 4, (uint32_t)face, 3);
-                g_icon(&cv, gx0 + (cb - 14) / 2, by + (bh - 14) / 2, 14, GI_CARET_L, 0xF5F5F7);   /* (Fukiai's carets) */
-                g_icon(&cv, gx0 + cb + 2 + nw + 2 + (cb - 14) / 2, by + (bh - 14) / 2, 14, GI_CARET_R, 0xF5F5F7);
+                const int lst = (a->lay & K_LAY_ENGINE_LIST) != 0, first = lst && a->sound[t] <= 0, last = lst && a->sound[t] >= k_engine_count() - 1;   /* (the web: a caret dim at the end of the list, where it does nothing) */
+                g_icon(&cv, gx0 + (cb - 14) / 2, by + (bh - 14) / 2, 14, GI_CARET_L, first ? k_mix(sk.bar, 0xF5F5F7, 30) : 0xF5F5F7);   /* (Fukiai's carets) */
+                g_icon(&cv, gx0 + cb + 2 + nw + 2 + (cb - 14) / 2, by + (bh - 14) / 2, 14, GI_CARET_R, last ? k_mix(sk.bar, 0xF5F5F7, 30) : 0xF5F5F7);
+                if (lst) engine_name_r = (KRect){(int16_t)(gx0 + cb + 2), (int16_t)(by - 1), (int16_t)nw, (int16_t)(bh + 2)};
             }
             g_raised(&cv, &th, gx0 + cb + 2, by - 1, nw, bh + 2, 4, k_mix(sk.bar, 0xFFFFFF, 12), 3);   /* (raised, as the buttons beside it) */
             g_text_box(&cv, gx0 + cb + 2, by - 1, nw, bh + 2, GF_M, name, ink, 0);
@@ -797,10 +922,42 @@ void wide_head(KApp *a, KPage pg, int row, int mx, const KEngine *en, int t)
         }
         g_rrect_frame(&cv, bx, by, ew, bh, 3, hot ? SK_ARC : k_mix(sk.bar, 0x979797, 30), sk.bar);
         g_rrect_frame(&cv, px, by, pw, bh, 3, k_mix(sk.bar, 0x979797, 30), sk.bar);
-        if (pg == K_PAGE_SOUND) snprintf(b, sizeof b, "<  %s  >", mx ? gone_word(a, t) : en->name);
-        else if (pg == K_PAGE_ENV1) snprintf(b, sizeof b, "ENV  LANE %d", a->cur_lane[t] + 1);
-        else snprintf(b, sizeof b, "%s", pg == K_PAGE_LFO ? "LFO" : "EDIT");
-        g_text_box(&cv, bx, by, ew, bh, GF_S, b, ink, 0);
+#ifndef KREISEL_BITMAP_FONT
+        if (pg == K_PAGE_SOUND && (prof->input & K_IN_KEYBOARD) && !(prof->input & (K_IN_PAD | K_IN_TOUCH))) {   /* a keyboard alone: the keys
+                                                 * that step it (b n) as caps at the box's ends, the name between (2026-11-20) */
+            const int ky = by + (bh - 16) / 2;
+            keycap_n(bx + 3, ky, "B", 0);
+            keycap_n(bx + ew - 3 - keycap_w("N") + 6, ky, "N", 0);
+            g_text_box(&cv, bx, by, ew, bh, GF_S, mx ? gone_word(a, t) : k_engine_long_name(a->sound[t]), ink, 0);
+        } else
+#endif
+        {
+            if (pg == K_PAGE_SOUND && (a->lay & K_LAY_ENGINE_LIST)) {   /* the web's: < name >, each its own, the arrows dim at the ends, the name a button */
+                const char *nm = mx ? gone_word(a, t) : k_engine_long_name(a->sound[t]);
+                const int nw = g_text_w(GF_S, nm), aw = 14, tw = 6 + 8 + nw + 8 + 6, x0 = bx + (ew - tw) / 2;
+                const int first = a->sound[t] <= 0, last = a->sound[t] >= k_engine_count() - 1, ty = by + (bh - g_text_h(GF_S)) / 2;
+                const uint32_t dim = k_mix(sk.bar, 0xF5F5F7, 30);
+                sel_arrow(x0, by + (bh - 10) / 2, -1, first ? dim : ink);
+                g_text(&cv, x0 + aw, ty, GF_S, nm, ink);
+                sel_arrow(x0 + aw + nw + 8, by + (bh - 10) / 2, 1, last ? dim : ink);
+                g_fill(&cv, x0 + aw, ty + g_text_h(GF_S) + 1, nw, 1, k_mix(sk.bar, ink, 45));
+                engine_name_r = (KRect){(int16_t)(x0 + aw - 3), (int16_t)by, (int16_t)(nw + 6), (int16_t)bh};
+                b[0] = 0;
+            } else if (pg == K_PAGE_SOUND) snprintf(b, sizeof b, "<  %s  >", mx ? gone_word(a, t) : k_engine_long_name(a->sound[t]));
+            else if (pg == K_PAGE_ENV1) snprintf(b, sizeof b, "ENV  LANE %d", a->cur_lane[t] + 1);
+            else snprintf(b, sizeof b, "%s", pg == K_PAGE_LFO ? "LFO" : "EDIT");
+            if (b[0]) g_text_box(&cv, bx, by, ew, bh, GF_S, b, ink, 0);
+        }
+#ifndef KREISEL_BITMAP_FONT
+        if ((prof->input & K_IN_KEYBOARD) && !(prof->input & (K_IN_PAD | K_IN_TOUCH))) {   /* a keyboard alone: o p, the presets' keys, at its ends */
+            const int ky = by + (bh - 16) / 2, ow = keycap_w("O") - 6;
+            int iw;
+            keycap_n(px + 3, ky, "O", 0);
+            keycap_n(px + pw - 3 - (keycap_w("P") - 6), ky, "P", 0);
+            iw = preset_icon(a, t, px + 3 + ow + 5, by + bh / 2, 12, k_mix(sk.bar, 0xF5F5F7, 60));
+            g_text_box(&cv, px + 3 + ow + 5 + iw, by, pw - (3 + ow + 5 + iw) - (keycap_w("P") - 6) - 6, bh, GF_S, trk_preset(a, t), k_mix(sk.bar, 0xF5F5F7, 60), -1);
+        } else
+#endif
         {   const int iw = preset_icon(a, t, px + 6, by + bh / 2, 12, k_mix(sk.bar, 0xF5F5F7, 60));
             g_text_box(&cv, px + 6 + iw, by, pw - 12 - iw, bh, GF_S, trk_preset(a, t), k_mix(sk.bar, 0xF5F5F7, 60), -1); }
         if (pg == K_PAGE_SOUND) k_set_bounds(a, K_NODE_SOUND, 0, (KRect){bx, by, ew, bh});

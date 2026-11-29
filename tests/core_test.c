@@ -58,10 +58,10 @@ int main(void){
      k_open_page(&h,K_PAGE_FX);act(&h,K_ACT_BACK,0,0,0);assert(h.page==K_PAGE_MIXER);   /* from a page: the mixer */
      h.octave=0;act(&h,K_ACT_OCTAVE_DELTA,-1,0,0);assert(h.page==K_PAGE_MIXER&&h.octave==-1);k_open_page(&h,K_PAGE_SOUND);act(&h,K_ACT_OCTAVE_DELTA,1,0,0);
      assert(h.page==K_PAGE_SOUND&&h.octave==0&&h.balloon.kind==K_BALLOON_OCTAVE);   /* OCT on a page: the octave, the page stays */
-     k_open_page(&h,K_PAGE_SONG);act(&h,K_ACT_OCTAVE_DELTA,-1,0,0);assert(h.page==K_PAGE_MIXER&&h.octave==0);   /* SONG: OCT- back (its cells take OCT+) */
+     k_open_page(&h,K_PAGE_SONG);act(&h,K_ACT_OCTAVE_DELTA,-1,0,0);assert(h.page==K_PAGE_SONG&&h.octave==-1);h.octave=0;   /* SONG too: the octave (2026-11-22) */
      k_open_page(&h,K_PAGE_HOME);
-     act(&h,K_ACT_HOME_DOWN,0,0,3000);k_tick(&h,3600);act(&h,K_ACT_HOME_UP,0,0,3700);assert(h.page==K_PAGE_HOME);   /* held: nothing on its release (the settings) */
-     k_open_page(&h,K_PAGE_FX);act(&h,K_ACT_HOME_DOWN,0,0,4000);k_tick(&h,4600);act(&h,K_ACT_HOME_UP,0,0,4700);assert(h.page==K_PAGE_FX);}
+     act(&h,K_ACT_HOME_DOWN,0,0,3000);k_tick(&h,3000+K_HOME_SETTINGS_MS);act(&h,K_ACT_HOME_UP,0,0,3100+K_HOME_SETTINGS_MS);assert(h.page==K_PAGE_HOME);   /* held: nothing on its release (the settings) */
+     k_open_page(&h,K_PAGE_FX);act(&h,K_ACT_HOME_DOWN,0,0,6000);k_tick(&h,6000+K_HOME_SETTINGS_MS);act(&h,K_ACT_HOME_UP,0,0,6100+K_HOME_SETTINGS_MS);assert(h.page==K_PAGE_FX);}
     assert(a.group_held==-1);
     act(&a,K_ACT_TRACK_DELTA,1,0,0);assert(a.track==1);
     act(&a,K_ACT_TRACK_DELTA,-1,0,0);assert(a.track==0);
@@ -155,12 +155,7 @@ int main(void){
             for(j=i+1;j<K_ENGINE_COUNT;j++)assert(k_engine_uid(i)!=k_engine_uid(j));
         }
         assert(k_engine_find(K_UID('K','A','N','L'))==0 && k_engine_find(K_UID('A','N','L','G'))==-1 && k_engine_find(K_UID('D','R','U','M'))==K_ENGINE_COUNT-1);
-#if K_WITH_ENSEMBLE
-        assert(k_engine_find(K_UID('K','E','N','S'))>=0 && k_engine_find(K_UID('K','E','N','S'))<K_ENGINE_COUNT-1);   /* (built in, before DRUM) */
-        assert(k_engine_at(k_engine_find(K_UID('K','E','N','S')))->nparams==16 && k_engine_at(k_engine_find(K_UID('K','E','N','S')))->page2==11);
-#else
-        assert(k_engine_find(K_UID('K','E','N','S'))==-1);   /* (out of the MVP) */
-#endif
+        assert(k_engine_find(K_UID('K','E','N','S'))==-1 && k_engine_find(K_UID('K','V','E','C'))==-1);   /* (plugins now: extern/fune-plugins/ensemble, extern/fune-plugins/vector) */
         assert(k_engine_find(K_UID('z','z','z','1'))==-1 && k_engine_find(0)==-1);   /* an engine that is not here: not found, not another */
         assert(k_engine_at(-1)==&K_ENGINE[0] && k_engine_at(9999)==&K_ENGINE[0] && k_engine_uid(9999)==0);
         {   KApp c;k_init(&c);c.sound[0]=9999;c.sound[1]=-5;   /* a song saved with an engine that is gone: a bad index in every track */
@@ -431,7 +426,7 @@ int main(void){
         k_open_page(&b,K_PAGE_EDIT);   /* EDIT: VCF (and VCA): ANALOG's second half, CUT RES DRV KTR */
         assert(!strcmp(k_engine_at(b.sound[0])->edit[k_engine_at(b.sound[0])->page2].label,"CUT") && k_param(&b,K_PAGE_EDIT,0)==&b.params[0][K_PAGE_SOUND][16]);
         act(&b,K_ACT_PARAM_DELTA,0,5,74);assert(b.params[0][K_PAGE_SOUND][16]==95);
-        act(&b,K_ACT_PARAM_DELTA,3,-10,75);assert(b.params[0][K_PAGE_SOUND][19]==54);                                   /* KTR */
+        act(&b,K_ACT_PARAM_DELTA,3,-10,75);assert(b.params[0][K_PAGE_SOUND][19]==17);                                   /* KTR (its default 27) */
         act(&b,K_ACT_FOCUS_NEXT,0,0,76);assert(b.win==4);                                                              /* TYPE ENV | LEVEL VEL */
         act(&b,K_ACT_PARAM_DELTA,0,5,77);assert(b.params[0][K_PAGE_SOUND][20]==1);                                     /* TYPE: BP */
         {int e0=b.params[0][K_PAGE_ENV_DEST][1];act(&b,K_ACT_PARAM_DELTA,1,10,78);assert(b.params[0][K_PAGE_ENV_DEST][1]==e0+10);}   /* ENV: the host's ENV 1 -> filter */
@@ -445,14 +440,30 @@ int main(void){
         k_set_layout(&s,K_LAY_LEDS);k_open_page(&s,K_PAGE_MIXER);   /* (the FM-1: its LEDs) */
         act(&s,K_ACT_HOME_DOWN,0,0,1000);k_tick(&s,1100);act(&s,K_ACT_HOME_UP,0,0,1120);assert(s.page==K_PAGE_HOME && !s.settings_open);
         k_open_page(&s,K_PAGE_FX);
-        act(&s,K_ACT_HOME_DOWN,0,0,2000);k_tick(&s,2510);assert(s.settings_open && s.settings_sel==0);act(&s,K_ACT_HOME_UP,0,0,2600);assert(s.settings_open && s.page==K_PAGE_FX);   /* held: the settings over the page */
+        act(&s,K_ACT_HOME_DOWN,0,0,1400);k_tick(&s,1400+K_HOME_SETTINGS_MS);assert(s.settings_open && s.settings_sel==0);act(&s,K_ACT_HOME_UP,0,0,2600);assert(s.settings_open && s.page==K_PAGE_FX);   /* held: the settings over the page */
+        {   /* HOME held + another control is a combo: never the settings later (2026-11-22; ALGORITHM, a key, SAVE, a page key, the
+             * volume, a knob on SONG opened them anyway) */
+            KApp c;int k;
+            static const KAction OTHER[6]={{K_ACT_TYPE_DELTA,1,0,0},{K_ACT_KEY,0,1,0},{K_ACT_SAVE,0,0,0},{K_ACT_PAGE_GROUP_DOWN,K_GROUP_GLO,0,0},
+                                           {K_ACT_MASTER_DELTA,1,0,0},{K_ACT_KNOB_TURN,0,1,0}};
+            for(k=0;k<6;k++){
+                KAction e=OTHER[k];
+                k_init(&c);k_open_page(&c,k==5?K_PAGE_SONG:K_PAGE_SOUND);
+                act(&c,K_ACT_HOME_DOWN,0,0,1000);e.time_ms=1100;k_dispatch(&c,e);k_tick(&c,1100+K_HOME_SETTINGS_MS);
+                assert(!c.settings_open);
+            }
+            k_init(&c);act(&c,K_ACT_HOME_DOWN,0,0,1000);act(&c,K_ACT_KEY,0,0,1100);k_tick(&c,1000+K_HOME_SETTINGS_MS);assert(c.settings_open);   /* (a release: not a press) */
+        }
         act(&s,K_ACT_PARAM_DELTA,0,2,2610);assert(s.set_v[K_SET_LEDS]==1 && !strcmp(k_setting_value(&s,K_SET_LEDS),"Dim"));
         act(&s,K_ACT_TYPE_DELTA,1,0,2620);assert(k_setting_tab(s.settings_sel)==1 && s.settings_sel==K_SET_RESTORE);   /* ALGORITHM: the tab */
         act(&s,K_ACT_FOCUS_NEXT,0,0,2630);assert(s.settings_sel==K_SET_CLEAR);
         k_roll_fill(&s,0,0,0x5555,60);s.bpm=90;
         act(&s,K_ACT_PARAM_DELTA,1,2,2640);assert(s.set_ask && s.steps[0][0]==0x5555);   /* CLEAR ALL: once arms it */
         act(&s,K_ACT_FOCUS_NEXT,0,0,2650);assert(!s.set_ask && s.settings_sel==K_SET_CLEAR);   /* anything else: no */
-        act(&s,K_ACT_PARAM_DELTA,1,2,2660);act(&s,K_ACT_PARAM_DELTA,1,2,2670);
+        act(&s,K_ACT_PARAM_DELTA,1,2,2660);act(&s,K_ACT_PARAM_DELTA,1,2,2665);assert(!s.set_ask && s.settings_open && s.steps[0][0]==0x5555);   /* (a knob again:
+                                                 * no; the dialog's yes is SAVE, 2026-11-22) */
+        act(&s,K_ACT_PARAM_DELTA,1,2,2667);act(&s,K_ACT_BACK,0,0,2668);assert(!s.set_ask && s.settings_open);   /* HOME: no, the settings stay */
+        act(&s,K_ACT_PARAM_DELTA,1,2,2669);act(&s,K_ACT_SAVE,0,0,2670);
         assert(!s.settings_open && s.steps[0][0]==0 && s.bpm==120 && s.set_v[K_SET_LEDS]==1);   /* twice: a new song, the settings kept */
         act(&s,K_ACT_SETTINGS,0,0,2700);assert(s.settings_open);act(&s,K_ACT_BACK,0,0,2710);assert(!s.settings_open);
         k_roll_fill(&s,0,0,0x00FF,60);act(&s,K_ACT_SETTINGS,0,0,2720);   /* CLEAR ALL by taps: the row, armed, cleared */
@@ -492,6 +503,41 @@ int main(void){
             act(&l, K_ACT_PARAM_DELTA, 0, -2, 2); assert(l.params[0][K_PAGE_LFO][4] == 0);
             act(&l, K_ACT_PARAM_DELTA, 0, -2, 3); assert(l.params[0][K_PAGE_LFO][4] == -2);
         }
+    }
+    {   /* the Formant: no ENV 1 (amp) page: the ENV key opens ENV 2, turns to nothing else, the menus leave ENV 1 out; its LFO page has its own
+         * targets (Rate Wave Phase Fade, then Vowel Shift Res Breath Tone Pitch Level); every other engine's pages are as they were */
+        KApp f; const int fm = k_engine_find(K_UID('K','F','M','T')); int i, at, n;
+        k_init(&f); f.track = 0; k_set_shown(&f, 4); k_open_page(&f, K_PAGE_SOUND);
+        assert(fm >= 0 && (k_engine_at(fm)->nomod & K_NO_AMP_PAGE) && (k_engine_at(fm)->nomod & K_LFO_OWN));
+        for (i = 0; i < k_engine_count(); i++) assert(i == fm || !(k_engine_at(i)->nomod & (K_NO_AMP_PAGE | K_LFO_OWN)));   /* (no other engine) */
+        {   KApp o; k_init(&o); o.track = 0; k_set_shown(&o, 4);   /* ANALOG: ENV has two pages, the key turns ENV 1 to ENV 2 */
+            assert(!k_page_hidden(&o, K_PAGE_ENV1) && !k_lfo_own(&o) && k_page_count(&o, K_PAGE_LFO) == 8);
+            o.menu_group = K_GROUP_ENV; assert(k_menu_count(&o) == 2 && k_menu_page(&o, 0) == K_PAGE_ENV1 && k_menu_page(&o, 1) == K_PAGE_ENV2);
+            o.menu_group = K_GROUP_ALL; n = k_menu_count(&o); assert(n == 16);
+            k_open_page(&o, K_PAGE_ENV1); assert(k_page_tabs(&o, &at) == 2 && at == 0);
+        }
+        k_track_engine(&f, 0, fm);
+        assert(k_page_hidden(&f, K_PAGE_ENV1) && !k_page_hidden(&f, K_PAGE_ENV2) && k_lfo_own(&f));
+        f.menu_group = K_GROUP_ENV; assert(k_menu_count(&f) == 1 && k_menu_page(&f, 0) == K_PAGE_ENV2);
+        f.menu_group = K_GROUP_ALL; assert(k_menu_count(&f) == n - 1);
+        for (i = 0; i < k_menu_count(&f); i++) assert(k_menu_page(&f, i) != K_PAGE_ENV1);
+        k_open_page(&f, K_PAGE_ENV1); assert(f.page == K_PAGE_ENV2);   /* (a request for it: the next) */
+        k_open_page(&f, K_PAGE_SOUND);
+        act(&f, K_ACT_PAGE_GROUP_DOWN, K_GROUP_ENV, 0, 100); act(&f, K_ACT_PAGE_GROUP_UP, K_GROUP_ENV, 0, 150); assert(f.page == K_PAGE_ENV2);
+        act(&f, K_ACT_PAGE_GROUP_DOWN, K_GROUP_ENV, 0, 200); act(&f, K_ACT_PAGE_GROUP_UP, K_GROUP_ENV, 0, 250); assert(f.page == K_PAGE_ENV2);   /* (the only one: it stays) */
+        k_open_page(&f, K_PAGE_LFO);
+        assert(k_page_count(&f, K_PAGE_LFO) == 11 && k_lfo_slot(&f, 3) == 3 && k_lfo_slot(&f, 4) == K_LFO_OWN_SLOT && k_lfo_slot(&f, 10) == K_LFO_OWN_SLOT + 6 &&
+               !strcmp(k_page_desc(K_PAGE_LFO)[k_lfo_slot(&f, 4)].label, "VOWL") && !strcmp(k_page_desc(K_PAGE_LFO)[k_lfo_slot(&f, 10)].label, "LVL"));
+        for (i = 4; i < 11; i++) { assert(k_param(&f, K_PAGE_LFO, i) == &f.params[0][K_PAGE_LFO][K_LFO_OWN_SLOT + i - 4]); assert(k_param_get(&f, K_PAGE_LFO, i) == 0); }
+        act(&f, K_ACT_FOCUS_NEXT, 0, 0, 0); assert(f.win == 4);
+        act(&f, K_ACT_FOCUS_NEXT, 0, 0, 1); act(&f, K_ACT_FOCUS_NEXT, 0, 0, 2); act(&f, K_ACT_FOCUS_NEXT, 0, 0, 3); act(&f, K_ACT_FOCUS_NEXT, 0, 0, 4);
+        act(&f, K_ACT_FOCUS_NEXT, 0, 0, 5); act(&f, K_ACT_FOCUS_NEXT, 0, 0, 6); act(&f, K_ACT_FOCUS_NEXT, 0, 0, 7); act(&f, K_ACT_FOCUS_NEXT, 0, 0, 8);
+        assert(f.win == 8);   /* the third row: Tone Pitch Level */
+        act(&f, K_ACT_PARAM_DELTA, 0, 4, 9); assert(f.params[0][K_PAGE_LFO][K_LFO_OWN_SLOT + 4] > 0 && f.params[0][K_PAGE_LFO][4] == 0);   /* K1 here: Tone's depth; the host's PIT is not touched */
+        k_track_engine(&f, 0, 0); assert(k_page_count(&f, K_PAGE_LFO) == 8 && !k_lfo_own(&f) && !k_page_hidden(&f, K_PAGE_ENV1));   /* back on ANALOG: as it was */
+        f.page = K_PAGE_LFO; assert(k_param(&f, K_PAGE_LFO, 5) == &f.params[0][K_PAGE_LFO][5]);
+        k_track_engine(&f, 0, fm); k_open_page(&f, K_PAGE_ENV2); k_track_engine(&f, 0, 0); k_open_page(&f, K_PAGE_ENV1);
+        k_track_engine(&f, 0, fm); k_set_shown(&f, 4); assert(f.page == K_PAGE_ENV2);   /* the engine changed under ENV 1: the next layout moves on to ENV 2 */
     }
     {   /* an organ plays its own gate and reads no cutoff or shape modulation (shown dim); the track's ENV 1 is not touched,
          * so the engine after it gets the envelope back (it once kept the organ's gate) */
@@ -698,6 +744,19 @@ int main(void){
         act(&s,K_ACT_DOWN,0,0,40);assert(s.settings_sel==K_SET_CLICK);
         act(&s,K_ACT_TYPE_DELTA,-1,0,50);assert(k_setting_tab(s.settings_sel)==1);   /* (the tab before: System) */
         k_set_layout(&s,0);s.settings_sel=K_SET_METRO;act(&s,K_ACT_RIGHT,0,0,60);assert(s.settings_sel==K_SET_CLICK&&s.set_v[K_SET_METRO]==0);
+    }
+    {   /* the Zero's roll (cells under a cursor) goes to the pattern's notes on arriving: the cursor note from C4 to A1's line; the
+         * FM-1's layout (its roll centres on the notes itself) keeps the note in hand */
+        static KApp r;
+        int q;
+        k_init(&r);r.sound[0]=0;
+        for(q=0;q<K_ROLL_NOTES;q++)r.roll[0][q].len=0;   /* (a fresh track's own notes, near C4: gone) */
+        for(q=0;q<16;q+=4)k_roll_add(&r,0,0,q,33+(q&4),1,100);   /* A1 and C#2 */
+        r.rsel[0]=-1;r.cur[0]=1;r.rnote[0]=60;
+        k_set_layout(&r,K_LAY_ROLL_CELLS);k_open_page(&r,K_PAGE_ROLL);
+        assert(r.page==K_PAGE_ROLL&&r.rnote[0]>=33&&r.rnote[0]<=37);
+        r.rnote[0]=36;k_open_page(&r,K_PAGE_HOME);k_open_page(&r,K_PAGE_ROLL);assert(r.rnote[0]==36);   /* (near them already: kept) */
+        k_set_layout(&r,0);r.rnote[0]=60;k_open_page(&r,K_PAGE_HOME);k_open_page(&r,K_PAGE_ROLL);assert(r.rnote[0]==60);
     }
     puts("kreisel core tests: OK");
     return 0;

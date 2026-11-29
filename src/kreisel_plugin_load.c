@@ -63,12 +63,23 @@ int k_plugin_load_dir(const char *dir)
     } while (FindNextFileA(f, &fd));
     FindClose(f);
 #else
+    /* in name order: readdir's order is the file system's (hashed on ext4), and the engine list (ALGORITHM's turns) follows
+     * the load order, so the same plugins come in the same order on every machine */
+    char names[K_PLUGIN_SLOTS * 4][128];
+    int count = 0, i, j;
     DIR *d = opendir(dir);
     struct dirent *e;
     if (!d) return 0;
-    while ((e = readdir(d)))
-        if (is_lib(e->d_name) && snprintf(path, sizeof path, "%s/%s", dir, e->d_name) < (int)sizeof path && k_plugin_load_file(path) >= 0) n++;
+    while ((e = readdir(d)) && count < (int)(sizeof names / sizeof names[0]))
+        if (is_lib(e->d_name) && strlen(e->d_name) < sizeof names[0]) strcpy(names[count++], e->d_name);
     closedir(d);
+    for (i = 1; i < count; i++)   /* (an insertion sort: a few names) */
+        for (j = i; j > 0 && strcmp(names[j - 1], names[j]) > 0; j--) {
+            char t[128];
+            strcpy(t, names[j]); strcpy(names[j], names[j - 1]); strcpy(names[j - 1], t);
+        }
+    for (i = 0; i < count; i++)
+        if (snprintf(path, sizeof path, "%s/%s", dir, names[i]) < (int)sizeof path && k_plugin_load_file(path) >= 0) n++;
 #endif
     return n;
 }

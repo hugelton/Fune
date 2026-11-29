@@ -67,8 +67,22 @@ int main(void)
         assert(k_io_key(&a, '1', 1, 0, 30) && a.page == K_PAGE_MIXER);
         assert(k_io_key(&a, '0', 1, 0, 40) && a.menu_open);
         assert(k_io_key(&a, '0', 1, 1, 50) && a.menu_open);   /* (a held 0 does not repeat) */
-        assert(!k_io_key(&a, 'q', 1, 0, 60));   /* (not in the table: the platform's) */
-        a.menu_open = 0; a.track = 0; k_open_page(&a, K_PAGE_ROLL); a.pattern[0] = 0;   /* , . the pattern on SEQ */
+        assert(!k_io_key(&a, 'v', 1, 0, 60));   /* (not in the table: the platform's) */
+        {   /* 3 held: GLO held; the letters the scenes (q .. k), the mutes (z x c v) and solos (b n m ,); let go, no page turn. A tap: SONG */
+            int t;
+            KApp z; k_init(&z); k_open_page(&z, K_PAGE_STEP);
+            for (t = 0; t < K_TRACKS; t++) z.scene[2][t] = 2;
+            assert(!k_io_glo_key(&z, 'e', 1, 0, 200));   /* (GLO not held: not the scenes') */
+            assert(k_io_key(&z, '3', 1, 0, 210) && z.group_held == K_GROUP_GLO);
+            assert(k_io_glo_key(&z, 'e', 1, 0, 220) && z.scene_now == 2 && z.pattern[0] == 2);   /* scene 3, stopped: at once */
+            assert(k_io_glo_key(&z, 'e', 0, 0, 230) && k_io_glo_key(&z, 'e', 1, 1, 231) && z.scene_now == 2);   /* (its release, a repeat: nothing) */
+            assert(k_io_glo_key(&z, 'z', 1, 0, 240) && z.mute == 1 && k_io_glo_key(&z, 'n', 1, 0, 250) && z.solo == 2);
+            assert(k_io_glo_key(&z, 'k', 1, 0, 260) && k_scene_used(&z, 15));   /* scene 16, empty: what sounds kept */
+            assert(!k_io_glo_key(&z, 'o', 1, 0, 270));
+            assert(k_io_key(&z, '3', 0, 0, 280) && z.group_held < 0 && z.page == K_PAGE_STEP);
+            assert(k_io_key(&z, '3', 1, 0, 300) && k_io_key(&z, '3', 0, 0, 350) && z.page == K_PAGE_SONG);   /* a tap: the page, as before */
+        }
+        a.menu_open = 0; a.track = 0; k_open_page(&a, K_PAGE_ROLL); a.pattern[0] = 0; a.playing = 0;   /* , . the pattern on SEQ (stopped: at once) */
         assert(k_io_key(&a, '.', 1, 0, 70) && a.pattern[0] == 1);
         assert(k_io_key(&a, ',', 1, 0, 80) && a.pattern[0] == 0);
         {   /* r REC, u undo, [ ] the octave, g the settings, s SAVE (the keyboard alone: the audit's A-2) */
@@ -79,6 +93,36 @@ int main(void)
             assert(k_io_key(&a, 'u', 1, 0, 104));
             assert(k_io_key(&a, 'g', 1, 0, 105) && a.settings_open); k_io_key(&a, 'g', 1, 0, 106); assert(!a.settings_open);
             assert(k_io_key(&a, 's', 1, 0, 107) && a.save_open); k_dispatch(&a, (KAction){K_ACT_BACK, 0, 0, 108}); assert(!a.save_open);
+        }
+        {   /* without Fn (2026-11-20): b n ALGORITHM, h j the octave, q w the track, Del back; K held speeds up */
+            const int oct = a.octave;
+            int lv, k;
+            a.menu_open = 0; a.track = 0; k_open_page(&a, K_PAGE_ROLL); a.pattern[0] = 0;
+            assert(k_io_key(&a, 'n', 1, 0, 200) && a.pattern[0] == 1);
+            assert(k_io_key(&a, 'b', 1, 0, 201) && a.pattern[0] == 0);
+            assert(k_io_key(&a, 'j', 1, 0, 202) && a.octave == oct + 1); k_io_key(&a, 'h', 1, 0, 203); assert(a.octave == oct);
+            assert(k_io_key(&a, 'w', 1, 0, 204) && a.track == 1);
+            assert(k_io_key(&a, 'q', 1, 0, 205) && a.track == 0);
+            k_open_page(&a, K_PAGE_MIXER); a.params[0][K_PAGE_MIXER][0] = 0;
+            assert(k_io_key(&a, 'k', 1, 0, 206) && a.params[0][K_PAGE_MIXER][0] == 1);   /* a press: 1 */
+            for (k = 0; k < 11; k++) k_io_key(&a, 'k', 1, 1, 207 + (uint32_t)k);           /* held: 1 a repeat at first */
+            lv = a.params[0][K_PAGE_MIXER][0]; assert(lv == 12);
+            k_io_key(&a, 'k', 1, 1, 230); assert(a.params[0][K_PAGE_MIXER][0] == lv + 2);   /* then 2 */
+            for (k = 0; k < 20; k++) k_io_key(&a, 'k', 1, 1, 231 + (uint32_t)k);
+            lv = a.params[0][K_PAGE_MIXER][0]; k_io_key(&a, 'k', 1, 1, 260); assert(a.params[0][K_PAGE_MIXER][0] == lv + 5);   /* then 5 */
+            lv = a.params[0][K_PAGE_MIXER][0]; k_io_key(&a, 'k', 1, 0, 270); assert(a.params[0][K_PAGE_MIXER][0] == lv + 1);   /* let go: 1 again */
+            k_open_page(&a, K_PAGE_FX);
+            assert(k_io_key(&a, '\b', 1, 0, 280) && a.page == K_PAGE_MIXER);   /* Del: back (to the mixer, as HOME) */
+            {   /* on SOUND's engine bar: OK the engine after, Del the one before */
+                int f, e0;
+                k_open_page(&a, K_PAGE_SOUND); e0 = a.sound[a.track];
+                for (f = 0; f < a.focus_count; f++) if (a.focus[f].kind == K_NODE_SOUND) a.focused = f;
+                assert(a.focus[a.focused].kind == K_NODE_SOUND);
+                k_io_key(&a, '\r', 1, 0, 290); k_io_key(&a, '\r', 0, 0, 291);
+                assert(a.sound[a.track] != e0);
+                for (f = 0; f < a.focus_count; f++) if (a.focus[f].kind == K_NODE_SOUND) a.focused = f;
+                assert(k_io_key(&a, '\b', 1, 0, 292) && a.sound[a.track] == e0 && a.page == K_PAGE_SOUND);
+            }
         }
         {   /* K on HOME's tile of track 3: its level (the track in hand kept) */
             int f, lv;

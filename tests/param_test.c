@@ -65,15 +65,15 @@ int main(void)
         k_mute_toggle(&a, K_TRACKS); k_solo_toggle(&a, -1); assert(!a.mute && !a.solo);
         assert(k_param_set(&a, K_PAGE_MIXER, 1, 140) && a.params[0][K_PAGE_MIXER][1] == 100);   /* a drag past the end: kept in range */
     }
-    {   /* SONG's cells: one command; pressed goes round, turned stops at the ends */
+    {   /* the chain's entries: put in, taken out, ended by one of 0 bars; nothing past K_CHAIN */
+        int i;
         k_init(&a);
-        a.song[0][1] = 4;
-        assert(k_song_cell_step(&a, 0, 1, 1, 1) && a.song[0][1] == 0);    /* round: after nothing (4), A */
-        assert(k_song_cell_step(&a, 0, 1, -1, 0) && a.song[0][1] == 4);   /* turned, the knobs' order: nothing A B C D, A down: nothing */
-        assert(!k_song_cell_step(&a, 0, 1, -1, 0) && a.song[0][1] == 4);  /* stops at nothing */
-        assert(k_song_cell_step(&a, 0, 1, 1, 0) && a.song[0][1] == 0);    /* nothing up: A */
-        assert(k_song_cell_step(&a, 0, 1, 9, 0) && a.song[0][1] == 3);    /* and stops at D */
-        assert(!k_song_cell_set(&a, K_SCENES, 0, 1) && !k_song_cell_set(&a, 0, K_TRACKS, 1));
+        assert(k_chain_len(&a) == 0 && !k_chain_delete(&a, 0) && !k_scene_used(&a, 0) && a.scene_now < 0);
+        assert(k_chain_insert(&a, 5, 3, 99) && k_chain_len(&a) == 1 && a.chain[0].scene == 3 && a.chain[0].bars == K_CHAIN_BARS);   /* (at the end; bars kept in range) */
+        assert(k_chain_insert(&a, 0, 1, 2) && a.chain[0].scene == 1 && a.chain[1].scene == 3);
+        assert(k_chain_delete(&a, 0) && k_chain_len(&a) == 1 && a.chain[0].scene == 3 && a.chain[1].bars == 0);
+        for (i = 1; i < K_CHAIN; i++) assert(k_chain_insert(&a, i, i % K_SCENES, 1));
+        assert(k_chain_len(&a) == K_CHAIN && !k_chain_insert(&a, 0, 0, 1));
         a.track = 2; a.params[0][K_PAGE_BUS1][0] = 77; a.params[2][K_PAGE_BUS1][0] = 5;
         assert(k_param_get(&a, K_PAGE_BUS1, 0) == 77);   /* a bus's values are the song's (kept with track 1), whichever track is in hand */
     }
@@ -85,16 +85,18 @@ int main(void)
         assert(k_lane_step_toggle(&a, 1, 2, 5) && a.lane_on[1][2] == 0);
         assert(!k_lane_step_set(&a, 1, K_LANES, 0, 1) && !k_lane_step_set(&a, 1, 0, K_STEPS, 1) && !k_lane_step_toggle(&a, K_TRACKS, 0, 0));
     }
-    {   /* the selection and the clipboard, in the core (C3): SONG's column and row, DRUM's lane, a value; what is selected acts only on
+    {   /* the selection and the clipboard, in the core (C3): SONG's entry, DRUM's lane, a value; what is selected acts only on
          * its page; nothing selected: the value in hand */
-        k_init(&a); k_open_page(&a, K_PAGE_SONG);
-        a.song[2][0] = 1; a.song[2][1] = 3;
-        k_select(&a, K_SEL_SCENE, 2); assert(k_selected(&a, K_SEL_SCENE) == 2 && k_selected(&a, K_SEL_ROW) < 0);
-        assert(k_edit(&a, 0));                                   /* copy scene 3's column */
-        k_select(&a, K_SEL_SCENE, 5); assert(k_edit(&a, 1) && a.song[5][0] == 1 && a.song[5][1] == 3);   /* pasted over scene 6 */
-        k_select(&a, K_SEL_ROW, 1); assert(!k_edit(&a, 1));       /* a column does not paste over a row */
-        assert(k_edit(&a, 2) && a.song[0][1] == 4 && a.song[7][1] == 4);   /* cleared: nothing on track 2 */
-        k_open_page(&a, K_PAGE_MIXER); assert(k_selected(&a, K_SEL_ROW) < 0);   /* (another page: not selected there) */
+        int i;
+        k_init(&a);
+        for (i = 0; i < 8; i++) k_chain_insert(&a, i, i, 1);
+        a.chain[2].scene = 9; a.chain[2].bars = 3;
+        k_open_page(&a, K_PAGE_SONG);
+        k_select(&a, K_SEL_SCENE, 2); assert(k_selected(&a, K_SEL_SCENE) == 2);
+        assert(k_edit(&a, 0));                                   /* copy entry 3 */
+        k_select(&a, K_SEL_SCENE, 5); assert(k_edit(&a, 1) && a.chain[5].scene == 9 && a.chain[5].bars == 3);   /* pasted over entry 6 */
+        assert(k_edit(&a, 2) && k_chain_len(&a) == 7 && a.chain[5].scene == 6);   /* cleared: taken out */
+        k_open_page(&a, K_PAGE_MIXER); assert(k_selected(&a, K_SEL_SCENE) < 0);   /* (another page: not selected there) */
         a.sound[1] = K_ENGINE_COUNT - 1; a.track = 1; k_open_page(&a, K_PAGE_DRUM);   /* a drum track */
         a.lane_on[1][3] = 0x00F0; k_select(&a, K_SEL_LANE, 3); assert(a.cur_lane[1] == 3 && k_selected(&a, K_SEL_LANE) == 3);
         assert(k_edit(&a, 0)); a.cur_lane[1] = 5; k_select(&a, K_SEL_LANE, 5); assert(k_edit(&a, 1) && a.lane_on[1][5] == 0x00F0);
@@ -104,15 +106,13 @@ int main(void)
         assert(k_value_paste(&a, K_PAGE_MIXER, 2) && a.params[0][K_PAGE_MIXER][2] == 70);   /* PAN's value onto BUS1's send */
         assert(k_value_paste(&a, K_PAGE_TRACKS, K_HOME_COLOR0) && a.tcolor[0] == K_PALETTE - 1);   /* kept within its range */
     }
-    {   /* Duplicate, where it goes as its value (the panel's way; copy and paste are a desktop's): the scene, the pattern, the lane, the
-         * sound (its engine with it), the inserts; each undone */
-        int f, was;
-        k_init(&a); k_open_page(&a, K_PAGE_SONG);
-        for (f = 0; f < a.focus_count; f++) if (a.focus[f].kind == K_NODE_SCENE && a.focus[f].index == 0 * K_SCENES + 1) a.focused = f;   /* scene 2 */
-        a.song[1][0] = 2; a.song[1][1] = 0; was = a.song[6][0];
-        assert(!k_seq_tool(&a, K_TOOL_SC_DUP, 1, 0));                           /* onto itself: nothing */
-        assert(k_seq_tool(&a, K_TOOL_SC_DUP, 6, 0) && a.song[6][0] == 2 && a.song[6][1] == 0);   /* onto scene 7 */
-        assert(k_seq_tool(&a, K_TOOL_UNDO, 0, 0) && a.song[6][0] == was);
+    {   /* Duplicate, where it goes as its value (the panel's way; copy and paste are a desktop's): the entry (after itself), the pattern,
+         * the lane, the sound (its engine with it), the inserts; each undone */
+        int f;
+        k_init(&a); k_chain_insert(&a, 0, 4, 2); k_chain_insert(&a, 1, 5, 3); k_open_page(&a, K_PAGE_SONG);
+        for (f = 0; f < a.focus_count; f++) if (a.focus[f].kind == K_NODE_SCENE && a.focus[f].index == 1) a.focused = f;   /* entry 2 */
+        assert(k_seq_tool(&a, K_TOOL_SC_DUP, 0, 0) && k_chain_len(&a) == 3 && a.chain[2].scene == 5 && a.chain[2].bars == 3);
+        assert(k_seq_tool(&a, K_TOOL_UNDO, 0, 0) && k_chain_len(&a) == 2);
         k_init(&a); a.track = 0; a.pattern[0] = 0; k_open_page(&a, K_PAGE_ROLL);   /* a synth track: pattern A onto C */
         assert(k_seq_tool(&a, K_TOOL_DUP, 2, 0) && a.steps[0][2] == a.steps[0][0] && a.steps[0][0]);
         a.sound[1] = K_ENGINE_COUNT - 1; a.track = 1; a.cur_lane[1] = 0; a.lane_on[1][0] = 0x0F0F;   /* a drum track: lane 1 onto lane 4 */
@@ -124,16 +124,18 @@ int main(void)
         a.params[0][K_PAGE_FX][0] = 3; assert(k_seq_tool(&a, K_TOOL_FX_DUP, 1, 0) && a.params[1][K_PAGE_FX][0] == 3);
         k_value_copy(&a, K_PAGE_MIXER, 0); assert(a.clip_kind == K_CLIP_VALUE);   /* (the clipboard: a desktop's alone) */
     }
-    {   /* the tools' list on the FM-1's keys: OCT+ does it, OCT- lets it go, the octave untouched; what waits for an answer */
+    {   /* the tools' list on the FM-1's keys (2026-11-22): SAVE does it, HOME lets it go, OCT the octave (the list stays); what waits */
         k_init(&a); k_open_page(&a, K_PAGE_MIXER); a.params[1][K_PAGE_MIXER][1] = 10;
         assert(k_asks(&a) == K_ASK_NONE);
-        k_dispatch(&a, (KAction){K_ACT_TOOLS, 0, 0, 1}); assert(a.tools_open && k_asks(&a) == K_ASK_OCT);
+        k_dispatch(&a, (KAction){K_ACT_TOOLS, 0, 0, 1}); assert(a.tools_open && k_asks(&a) == K_ASK_DIALOG);
         a.tools_sel = 2;   /* Pans center */
         assert(k_tools_item(&a, 2) == K_TOOL_MX_PANS);
-        k_dispatch(&a, (KAction){K_ACT_OCTAVE_DELTA, -1, 0, 2}); assert(!a.tools_open && a.octave == 0 && a.params[1][K_PAGE_MIXER][1] == 10);
+        k_dispatch(&a, (KAction){K_ACT_OCTAVE_DELTA, -1, 0, 2}); assert(a.tools_open && a.octave == -1); a.octave = 0;
+        k_dispatch(&a, (KAction){K_ACT_HOME_DOWN, 0, 0, 2}); k_dispatch(&a, (KAction){K_ACT_HOME_UP, 0, 0, 2});
+        assert(!a.tools_open && a.page == K_PAGE_MIXER && a.params[1][K_PAGE_MIXER][1] == 10);
         k_dispatch(&a, (KAction){K_ACT_TOOLS, 0, 0, 3}); a.tools_sel = 2;
-        k_dispatch(&a, (KAction){K_ACT_OCTAVE_DELTA, 1, 0, 4}); assert(!a.tools_open && a.octave == 0 && a.params[1][K_PAGE_MIXER][1] == 50);
-        a.save_ask = 1; assert(k_asks(&a) == K_ASK_SAVE); a.save_ask = 0;
+        k_dispatch(&a, (KAction){K_ACT_SAVE, 0, 0, 4}); assert(!a.tools_open && !a.save_open && a.octave == 0 && a.params[1][K_PAGE_MIXER][1] == 50);
+        a.save_ask = 1; assert(k_asks(&a) == K_ASK_DIALOG); a.save_ask = 0;
     }
     {   /* three steps at most: the pattern by ALGORITHM on SEQ; undo by HOME + REC anywhere */
         k_init(&a); k_open_page(&a, K_PAGE_ROLL); a.track = 0; a.pattern[0] = 0;
@@ -145,12 +147,12 @@ int main(void)
         k_open_page(&a, K_PAGE_HOME);
         k_dispatch(&a, (KAction){K_ACT_HOME_DOWN, 0, 0, 10}); k_dispatch(&a, (KAction){K_ACT_REC, 0, 0, 20});
         assert(a.params[1][K_PAGE_MIXER][1] == 10 && !a.recording && a.balloon.kind == K_BALLOON_UNDO);   /* undone, REC not armed */
-        k_dispatch(&a, (KAction){K_ACT_REC, 0, 0, 30}); assert(a.params[1][K_PAGE_MIXER][1] == 50);   /* again: redone */
+        k_dispatch(&a, (KAction){K_ACT_REDO, 0, 0, 30}); assert(a.params[1][K_PAGE_MIXER][1] == 50);   /* forward: redone (D7; the FM-1: REC held) */
         k_dispatch(&a, (KAction){K_ACT_HOME_UP, 0, 0, 40}); assert(a.page == K_PAGE_HOME && !a.settings_open);   /* (HOME's release: nothing) */
-        k_dispatch(&a, (KAction){K_ACT_HOME_DOWN, 0, 0, 1000}); k_tick(&a, 1600); assert(a.settings_open);   /* held a while first: */
+        k_dispatch(&a, (KAction){K_ACT_HOME_DOWN, 0, 0, 1000}); k_tick(&a, 1000 + K_HOME_SETTINGS_MS); assert(a.settings_open);   /* held a while first: */
         k_dispatch(&a, (KAction){K_ACT_REC, 0, 0, 1700}); assert(!a.settings_open && a.params[1][K_PAGE_MIXER][1] == 10);   /* still undo, the settings gone */
         k_dispatch(&a, (KAction){K_ACT_HOME_UP, 0, 0, 1800}); assert(!a.settings_open && a.page == K_PAGE_HOME);
-        k_dispatch(&a, (KAction){K_ACT_UNDO, 0, 0, 1900}); assert(a.params[1][K_PAGE_MIXER][1] == 50);   /* Cmd+Z: redone */
+        k_dispatch(&a, (KAction){K_ACT_REDO, 0, 0, 1900}); assert(a.params[1][K_PAGE_MIXER][1] == 50);   /* Cmd+Shift+Z: redone (D7) */
         a.balloon.kind = K_BALLOON_NONE; a.settings_open = 1;
         k_dispatch(&a, (KAction){K_ACT_UNDO, 0, 0, 2000}); assert(a.params[1][K_PAGE_MIXER][1] == 50 && a.balloon.kind != K_BALLOON_UNDO);   /* (the settings up: nothing) */
         a.settings_open = 0;
@@ -158,11 +160,12 @@ int main(void)
         k_dispatch(&a, (KAction){K_ACT_HOME_DOWN, 0, 0, 2000}); k_tick(&a, 2600); k_dispatch(&a, (KAction){K_ACT_SELECT_DELTA, 1, 0, 2700});
         assert(!a.settings_open && a.track == 1);   /* HOME + SELECT, slow: the track, not the settings */
         k_dispatch(&a, (KAction){K_ACT_HOME_UP, 0, 0, 2800});
-        k_dispatch(&a, (KAction){K_ACT_HOME_DOWN, 0, 0, 3000}); k_tick(&a, 3600); k_dispatch(&a, (KAction){K_ACT_HOME_UP, 0, 0, 3700});
+        k_dispatch(&a, (KAction){K_ACT_HOME_DOWN, 0, 0, 3000}); k_tick(&a, 3000 + K_HOME_SETTINGS_MS); k_dispatch(&a, (KAction){K_ACT_HOME_UP, 0, 0, 3100 + K_HOME_SETTINGS_MS});
         assert(a.settings_open);   /* (held alone: the settings stay) */
-        k_dispatch(&a, (KAction){K_ACT_OCTAVE_DELTA, -1, 0, 3800}); assert(!a.settings_open);   /* OCT-: back */
+        k_dispatch(&a, (KAction){K_ACT_OCTAVE_DELTA, -1, 0, 4500}); assert(a.settings_open && a.octave == -1); a.octave = 0;   /* OCT-: the octave */
+        k_dispatch(&a, (KAction){K_ACT_HOME_DOWN, 0, 0, 4600}); k_dispatch(&a, (KAction){K_ACT_HOME_UP, 0, 0, 4610}); assert(!a.settings_open);   /* HOME: back */
     }
-    {   /* a page key: a press turns its pages, held + SELECT its tools, the release does nothing more, OCT+ does it, OCT- lets go
+    {   /* a page key: a press turns its pages, held + SELECT its tools, the release does nothing more, SAVE does it, HOME lets go
          * */
         k_init(&a); k_open_page(&a, K_PAGE_HOME); a.params[1][K_PAGE_MIXER][1] = 10;
         k_dispatch(&a, (KAction){K_ACT_PAGE_GROUP_DOWN, K_GROUP_GLO, 0, 10}); k_dispatch(&a, (KAction){K_ACT_PAGE_GROUP_UP, K_GROUP_GLO, 0, 20}); assert(a.page == K_PAGE_SONG);   /* GLO: SONG first */
@@ -172,24 +175,71 @@ int main(void)
         k_dispatch(&a, (KAction){K_ACT_SELECT_DELTA, 1, 0, 110}); assert(a.page == K_PAGE_MIXER && a.tools_open && a.tools_sel == 0);   /* the first detent: the list */
         k_dispatch(&a, (KAction){K_ACT_SELECT_DELTA, 2, 0, 120}); assert(a.tools_sel == 2 && k_tools_item(&a, 2) == K_TOOL_MX_PANS && a.track == 0);
         k_dispatch(&a, (KAction){K_ACT_PAGE_GROUP_UP, K_GROUP_GLO, 0, 130}); assert(a.page == K_PAGE_MIXER && a.tools_open && a.params[1][K_PAGE_MIXER][1] == 10);   /* let go: not done */
-        k_dispatch(&a, (KAction){K_ACT_OCTAVE_DELTA, 1, 0, 140}); assert(!a.tools_open && a.params[1][K_PAGE_MIXER][1] == 50 && a.octave == 0);
+        k_dispatch(&a, (KAction){K_ACT_SAVE, 0, 0, 140}); assert(!a.tools_open && !a.save_open && a.params[1][K_PAGE_MIXER][1] == 50 && a.octave == 0);   /* SAVE: done */
         k_dispatch(&a, (KAction){K_ACT_PAGE_GROUP_DOWN, K_GROUP_GLO, 0, 200}); k_dispatch(&a, (KAction){K_ACT_SELECT_DELTA, 1, 0, 210});
-        k_dispatch(&a, (KAction){K_ACT_PAGE_GROUP_UP, K_GROUP_GLO, 0, 220}); k_dispatch(&a, (KAction){K_ACT_OCTAVE_DELTA, -1, 0, 230});
-        assert(!a.tools_open && a.page == K_PAGE_MIXER);   /* OCT-: let go, the page stays */
+        k_dispatch(&a, (KAction){K_ACT_PAGE_GROUP_UP, K_GROUP_GLO, 0, 220}); k_dispatch(&a, (KAction){K_ACT_HOME_DOWN, 0, 0, 230}); k_dispatch(&a, (KAction){K_ACT_HOME_UP, 0, 0, 231});
+        assert(!a.tools_open && a.page == K_PAGE_MIXER);   /* HOME: let go, the page stays */
         k_open_page(&a, K_PAGE_FX); k_dispatch(&a, (KAction){K_ACT_OCTAVE_DELTA, -1, 0, 240}); assert(a.page == K_PAGE_FX && a.octave == -1);   /* OCT- on a page: the octave */
         k_open_page(&a, K_PAGE_STEP); a.focused = 0; { uint16_t b = a.steps[0][0];
         k_dispatch(&a, (KAction){K_ACT_OCTAVE_DELTA, 1, 0, 250}); assert(a.steps[0][0] == b && a.octave == 0); }   /* OCT+ on a page: the octave, no step (the keys set them) */
     }
-    {   /* SONG on the FM-1's knobs: SELECT the scene, K1..K4 the patterns of tracks 1..4 in it (none A B C D) */
-        k_init(&a); k_open_page(&a, K_PAGE_SONG); assert(k_params_visible(&a) == 0 && a.song[0][0] == 4);   /* empty; no cards */
-        k_dispatch(&a, (KAction){K_ACT_FOCUS_NEXT, 0, 0, 1}); k_dispatch(&a, (KAction){K_ACT_FOCUS_NEXT, 0, 0, 2});
-        assert(a.focus[a.focused].index % K_SCENES == 2);   /* scene 3 */
-        k_dispatch(&a, (KAction){K_ACT_PARAM_DELTA, 1, 2, 3}); assert(a.song[2][1] == 0);   /* K2 up: track 2, A */
-        k_dispatch(&a, (KAction){K_ACT_PARAM_DELTA, 1, 2, 4}); k_dispatch(&a, (KAction){K_ACT_PARAM_DELTA, 1, 2, 5}); assert(a.song[2][1] == 2);   /* C */
-        k_dispatch(&a, (KAction){K_ACT_PARAM_DELTA, 1, 2, 6}); k_dispatch(&a, (KAction){K_ACT_PARAM_DELTA, 1, 2, 7}); assert(a.song[2][1] == 3);   /* D, stops */
-        for (int k = 0; k < 6; k++) k_dispatch(&a, (KAction){K_ACT_PARAM_DELTA, 1, -2, 8}); assert(a.song[2][1] == 4);   /* down to none, stops */
-        for (int k = 0; k < K_SCENES + 4; k++) k_dispatch(&a, (KAction){K_ACT_FOCUS_NEXT, 0, 0, 9}); assert(a.focus[a.focused].index % K_SCENES == K_SCENES - 1 && a.song_off == K_SCENES - K_SONG_VIS);   /* stops at the last, the window moved with it */
+    {   /* SONG on the FM-1's knobs: SELECT the entry, K1 its scene, K2 its bars; on the end's
+         * column K1 adds an entry, K2 Stop / Loop; K3 K4 nothing */
+        int k;
+        k_init(&a); k_open_page(&a, K_PAGE_SONG); assert(k_params_visible(&a) == 0 && k_chain_len(&a) == 0 && a.focus_count == 1);   /* empty: the end alone; no cards */
+        k_dispatch(&a, (KAction){K_ACT_PARAM_DELTA, 1, 2, 1}); assert(a.chain_loop == 1);   /* K2 on the end: Loop */
+        k_dispatch(&a, (KAction){K_ACT_PARAM_DELTA, 1, -2, 2}); assert(a.chain_loop == 0);
+        a.scene_now = 6;
+        k_dispatch(&a, (KAction){K_ACT_PARAM_DELTA, 0, 2, 3}); assert(k_chain_len(&a) == 1 && a.chain[0].scene == 6 && a.chain[0].bars == 4);   /* K1 on the end: an entry of the scene sounding */
+        assert(a.focus[a.focused].index == 0);   /* (the cursor on it) */
+        k_dispatch(&a, (KAction){K_ACT_PARAM_DELTA, 0, 2, 4}); assert(a.chain[0].scene == 7);
+        for (k = 0; k < 20; k++) k_dispatch(&a, (KAction){K_ACT_PARAM_DELTA, 0, 2, 5}); assert(a.chain[0].scene == K_SCENES - 1);   /* stops */
+        for (k = 0; k < 20; k++) k_dispatch(&a, (KAction){K_ACT_PARAM_DELTA, 1, -2, 6}); assert(a.chain[0].bars == 1);   /* K2: bars, stops at 1 */
+        for (k = 0; k < 20; k++) k_dispatch(&a, (KAction){K_ACT_PARAM_DELTA, 1, 2, 7}); assert(a.chain[0].bars == K_CHAIN_BARS);
+        k_dispatch(&a, (KAction){K_ACT_PARAM_DELTA, 2, 2, 8}); k_dispatch(&a, (KAction){K_ACT_PARAM_DELTA, 3, 2, 8}); assert(a.chain[0].scene == K_SCENES - 1 && k_chain_len(&a) == 1);
+        for (k = 1; k < 12; k++) k_chain_insert(&a, k, k, 1);
+        k_open_page(&a, K_PAGE_SONG);
+        for (k = 0; k < 20; k++) k_dispatch(&a, (KAction){K_ACT_FOCUS_NEXT, 0, 0, 9});
+        assert(a.focus[a.focused].index == 12 && a.song_off == 13 - K_SONG_VIS);   /* stops at the end's column, the window moved with it */
+        k_dispatch(&a, (KAction){K_ACT_FOCUS_PREV, 0, 0, 10}); assert(k_chain_entry(&a) == 11);
+        a.scene[11][0] = 2; for (k = 1; k < K_TRACKS; k++) a.scene[11][k] = 0;
+        k_dispatch(&a, (KAction){K_ACT_ACCEPT, 0, 0, 11}); assert(a.scene_now == 11 && a.pattern[0] == 2);   /* OK on an entry: its scene launched */
         assert(a.bpm == 120);   /* (the knobs no longer the tempo here) */
+    }
+    {   /* the balloon's ring: the steps and beats left to the bar (4 3 2 1), from the sequencer's step */
+        int bt;
+        k_init(&a); assert(k_bar_left(&a, &bt) == 0 && bt == 0);
+        a.playing = 1; a.step = 0; assert(k_bar_left(&a, &bt) == 16 && bt == 4);
+        a.step = 3; assert(k_bar_left(&a, &bt) == 13 && bt == 4);
+        a.step = 4; assert(k_bar_left(&a, &bt) == 12 && bt == 3);
+        a.step = 8; assert(k_bar_left(&a, &bt) == 8 && bt == 2);
+        a.step = 12; assert(k_bar_left(&a, &bt) == 4 && bt == 1);
+        a.step = 15; assert(k_bar_left(&a, &bt) == 1 && bt == 1);
+        a.step = -1; assert(k_bar_left(&a, &bt) == 16 && bt == 4);   /* (counted in: the bar ahead) */
+    }
+    {   /* GLO held: a white key a scene, its release no page turn; the keys' lights; the strip */
+        int t;
+        k_init(&a); k_open_page(&a, K_PAGE_STEP);
+        assert(k_glo_key_level(&a, 0) == -1 && k_strip_rise(&a, 100) == 0);   /* (GLO not held: the usual lights) */
+        for (t = 0; t < K_TRACKS; t++) a.scene[1][t] = 1;
+        a.scene[1][K_TRACKS - 1] = K_SCENE_REST;
+        k_dispatch(&a, (KAction){K_ACT_PAGE_GROUP_DOWN, K_GROUP_GLO, 0, 1000});
+        assert(k_strip_rise(&a, 1200) == 0 && k_strip_rise(&a, 1360) > 0 && k_strip_rise(&a, 1500) == 256);   /* up after 0.3 s */
+        assert(k_glo_key_level(&a, 0) == 0 && k_glo_key_level(&a, 1) == 16);   /* empty: off; used: a quarter */
+        k_dispatch(&a, (KAction){K_ACT_KEY, 1, 1, 1100}); k_dispatch(&a, (KAction){K_ACT_KEY, 1, 0, 1150});   /* stopped: at once */
+        assert(a.scene_now == 1 && a.pattern[0] == 1 && (a.rest >> (K_TRACKS - 1) & 1) && a.keys_down == 0);
+        assert(k_glo_key_level(&a, 1) == 64);   /* the one sounding: full */
+        k_dispatch(&a, (KAction){K_ACT_KEY, 0, 1, 1200});   /* an empty one: what sounds kept there */
+        assert(k_scene_used(&a, 0) && a.scene[0][0] == 1 && a.scene_now == 0);
+        k_dispatch(&a, (KAction){K_ACT_KEY, 16, 1, 1210});   /* black keys as before: mute, solo */
+        assert(a.mute == 1 && k_glo_key_level(&a, 16) == 0 && k_glo_key_level(&a, 17) == 64);
+        if (K_TRACKS == 4) assert(k_glo_key_level(&a, 19) == 16);   /* (resting: a quarter) */
+        k_dispatch(&a, (KAction){K_ACT_KEY, 21, 1, 1220}); assert(a.solo == 2 && k_glo_key_level(&a, 21) == 64 && k_glo_key_level(&a, 20) == 0);
+        assert(k_glo_key_level(&a, 18) == 16);   /* (silenced by the solo: a quarter) */
+        k_dispatch(&a, (KAction){K_ACT_PAGE_GROUP_UP, K_GROUP_GLO, 0, 1300});
+        assert(a.page == K_PAGE_STEP && k_glo_key_level(&a, 1) == -1);   /* (used with keys: no page turn) */
+        a.playing = 1; a.scene_next = 1; a.clock_ms = 0; a.group_held = K_GROUP_GLO;   /* waiting: it blinks, 300 ms on, 300 off */
+        assert(k_glo_key_level(&a, 1) == 64); a.clock_ms = 300; assert(k_glo_key_level(&a, 1) == 0);
     }
     {   /* a keyboard alone (the Zero, K_LAY_MIX_KEYS): the mixer's left / right the strip, up / down the control, K L (the value keys) its value */
         k_init(&a); k_set_layout(&a, K_LAY_MIX_KEYS); k_open_page(&a, K_PAGE_MIXER);

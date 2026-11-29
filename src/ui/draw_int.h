@@ -11,6 +11,7 @@
 #include "kreisel_plugin.h"
 #include "kreisel_arp.h"
 #include "kreisel_audio.h"
+#include "kreisel_link.h"
 #include "gfx.h"
 #include "gfx_rec.h"   /* (the pills recorded in a G_RECORD build: tools/ui_pill_check.py) */
 #include <math.h>
@@ -101,9 +102,12 @@ extern const KApp *sk_app;
 extern KRect header_page;
 extern KRect menu_rows[K_PAGE_COUNT];
 extern KRect mix_strips[K_TRACKS];
+extern KRect save_name_r;
 extern KRect mix_ctl[K_TRACKS][6];
 extern KRect mix_ins[K_TRACKS][2];
 extern uint32_t mix_ctl_at;
+extern KRect rows_head[K_TRACKS];   /* the tracker's column heads, drawn at rows_head_at (a desktop: a click takes the track, a double click its Sound) */
+extern uint32_t rows_head_at;
 extern KRect sw_lane_tabs[K_LANES];
 extern KRect sw_lane_rows[K_LANES];
 extern KRect save_rows[K_USER_PRESETS > K_SONG_SLOTS ? K_USER_PRESETS : K_SONG_SLOTS], save_tabs[2], save_cards[4], set_tabs[K_SETTING_TABS], set_box;
@@ -118,7 +122,7 @@ extern KRect fx_arrows[K_FX_SLOTS][2];
 extern KRect header_preset;
 extern KRect pat_chip[4];
 extern KRect tool_slider[2], tool_btn[2];
-extern KRect song_col_hdr[K_SONG_VIS], song_row_hdr[K_TRACKS];   /* (the window's columns: scene a->song_off + i) */
+extern KRect song_col_hdr[K_SONG_VIS];   /* (the window's columns: the chain's entry a->song_off + i) */
 extern KRect lane_lab[K_LANES];
 extern KRect header_tools;
 extern KRect mix_fader;
@@ -142,7 +146,8 @@ extern int roll_lo, roll_trk, roll_moving, roll_manual;
  * makes it longer); down on a note takes it, sliding moves it in time and pitch, from its right end sizes it, let go unmoved
  * deletes it; down on the left edge (the C names) and sliding scrolls the rows. The note heard while it is held. A tap alone (the
  * web's, phase -1): a note on an empty cell, none on a note. Not on a drum track (its roll is DRUM) or under an overlay. */
-extern struct rd_s { int mode, slot, grab, start, moved, note, y0, lo0; } rd;   /* mode 0 none, 1 moving, 2 sizing, 3 drawn, 4 scrolling */
+extern struct rd_s { int mode, slot, grab, start, moved, note, y0, lo0; } rd;   /* mode 0 none, 1 moving, 2 sizing, 3 drawn, 4 scrolling; a mouse's (D6): 5 a frame drawn round notes, 6 the selection moved */
+int ui_fine_on(void);   /* Shift held (a desktop): draw_input.c */
 /* draw_synth.c */
 extern int plug_scope_on;
 extern int plug_fx, plug_fx_lit;
@@ -152,7 +157,10 @@ extern int sk_kr;
 extern int sk_gap;
 extern int sk_base;
 extern int sk_cw;
-extern int ko_step;
+#define KO_PITCH 9   /* a number's cell on a drawbar's shaft, px */
+extern int ko_pitch;   /* KO_PITCH; 8 on a 320 x 170 screen (synth_view_korgan_wide) */
+extern int ko_scale;
+int ko_bar_h(void);
 /* draw_sheets.c */
 extern KRect save_target;
 /* the drawing and input the files share, by the file that defines it */
@@ -164,6 +172,7 @@ KRect name_box(int i);
 KRect name_btn(int k);
 int phase_env_track(const KApp *a);
 const char *track_page_name(const KApp *a, KPage page);
+const char *ui_group_name(const KApp *a, KPageGroup g);   /* a group's name for its menu (words: K_LAY_PAGE_WORDS) */
 int drum_track(const KApp *a);
 int no_cards(const KApp *a);
 int tools_rail(const KApp *a);
@@ -175,6 +184,7 @@ void draw_tempo_pop(const KApp *a);   /* a desktop's tempo balloon: the tempo an
 int ui_tempo_open(void);
 void draw_hover(KApp *a);
 /* draw_labels.c */
+void k_time12_text(char *b, size_t n, int v);   /* ROLL's Time shown: 5, 5+3, 5-2 */
 int phase_env_ui(const KApp *a);
 int engine_icon(int k);
 const char *preset_name(int engine, int track);
@@ -193,10 +203,13 @@ void draw_header2(const KApp *a);
 void draw_balloon(const KApp *a);
 void draw_hint(const KApp *a);
 int keycap(int x, int y, const char *label, int lit);
+void draw_wait_arrow(int x, int cy, int len, uint32_t col);   /* K1's drawn arrow (draw_header.c) */
 int keycap_w(const char *label);
 int keycap_n(int x, int y, const char *label, int lit);
 const char *key_name(int role);
 void draw_save_ask(const KApp *a);
+void draw_dialogs(const KApp *a);   /* the questions as a box: SAVE OK, HOME cancel (2026-11-22) */
+int dialogs_drawn(void);   /* 1: this device answers them with keys, the box drawn */
 void draw_header(const KApp *a);
 /* draw_cards.c */
 void face(int x, int y, int w, int h, int r, uint32_t col, int light, int dark);
@@ -206,6 +219,13 @@ void knob(int cx, int cy, int r, int v, int bip, uint32_t arc, uint32_t ring, ui
 void slot(int cx, int y, int h);
 void well(KRect r);
 void curve_glow16(const int *p16, int n, uint32_t col);
+uint32_t ghost_col(void);   /* K6's faint mark */
+GIcon tool_icon(KTool t);   /* a tool's picture (draw_sheets.c) */
+#define LINK_W 14
+void link_glyph(int x, int cy, uint32_t col, uint32_t cross);   /* the Link mark, LINK_W across (the header, Linked / Unlinked) */
+void note_glyph(int x, int cy, uint32_t col);   /* K8: a drawn note */
+void notes_left(const KApp *a);
+void lock_glyph(int x, int cy, uint32_t col);   /* a drawn lock (the step data's pools) */   /* K8: STEP's and ROLL's corner, few notes left */
 int touched_recent(const KApp *a, int i);
 int cards_open(const KApp *a);
 int card_wanted(const KApp *a, int i);
@@ -225,8 +245,12 @@ void pic_rows(KApp *a);
 int roll_touch(KApp *a, int phase, int x, int y, uint32_t ms);   /* the piano roll's own (pic_roll): 1 when it took the touch */
 /* draw_synth.c */
 void plug_layout(KApp *a, const KLayout *L, KRect area, int mode);
+void plug_layout_natural(KApp *a, const KLayout *L, KRect area, int mode);   /* the web: at its own size, centred */
 int plugin_layout_view(KApp *a);
 void preset_line(const KApp *a, int x, int y, int xr);
+void engine_selector(KApp *a, int xr, int y, const char *name, uint32_t col, int gone);
+void sel_arrow(int x, int y, int dir, uint32_t col);   /* a selector's solid triangle, 6 x 10 (dir -1 left, +1 right) */   /* "<  Name  >" ending at xr: SOUND's engine selector (a node; K_LAY_ENGINE_LIST: arrows dim at the ends, the name a list) */
+extern KRect engine_name_r;   /* where its name was drawn (the list's hit) */
 void pic_synth_vanilla(KApp *a);
 /* draw_skin.c */
 void sk_skin(const KApp *a);
@@ -234,6 +258,9 @@ uint32_t sk_row_text(void);
 void sk_pill(int px, int py, int pw, int tw, int bw, const char *label);
 void sk_control(KApp *a, KPage pg, int i, int cx, int ly, int ky, const char *label, int lit);
 int lfo_wave16(int kind, int cyc, int f);
+int sk_pct(const KParamDesc *d, int v);   /* a value as 0..100 of its range (an ENUM: its place) */
+const KParamDesc *sk_desc(const KApp *a, KPage pg, int i);
+int sk_item_value(const KApp *a, KPage pg, int i, char *b, size_t n, const char **unit);   /* a control's value (a big screen's SOUND: EDIT's items too) */   /* item i's descriptor on a synth page (0: the host's pages) */
 void sk_line16(const int *p16, int n, int lit);
 int sk_wave_i(int kind, int w, uint32_t t, uint32_t dcw);
 int lrdiv(int n, int d);
@@ -269,12 +296,17 @@ void ko_drawbar(KApp *a, int i, int cx, int y0, int lit);
 void sk_switch_at(KApp *a, KPage pg, int i, int lx, int ly, int x, int ty, int w, const char *label, const char *const *shown, int lit);
 void sk_switch_h(KApp *a, KPage pg, int i, int x, int ly, int w, const char *label, const char *const *shown, int lit);
 void ko_vibcho_at(KApp *a, int i, int lx, int ly, int x, int ty, int w, int th);
-void ko_vibcho(KApp *a, int i, int x, int ly, int lit);
+void ko_rotary_at(KApp *a, int i, int lx, int ly, int cx, int base, int r);
+void ko_vibknob_at(KApp *a, int i, int lx, int ly, int x, int ty);
 void wide_head(KApp *a, KPage pg, int row, int mx, const KEngine *en, int t);
 /* draw_wide.c */
 int switch_synth_view(KApp *a);
 int synth_view_korgan_wide(KApp *a);
 int wide_panel_view(KApp *a);
+/* draw_formant.c (every device) */
+int formant_view(KApp *a);
+int formant_edit_view(KApp *a);   /* (the FM-1's EDIT) */
+extern int formant_live;
 #if K_WITH_SAMPLES && !defined(KREISEL_BITMAP_FONT)
 /* draw_sampler.c (Linux and macOS) */
 int sampler_view(KApp *a);
@@ -294,8 +326,6 @@ int drum_env_view(KApp *a);
 int synth_view_ktrio(KApp *a);
 int synth_view_kphase(KApp *a);
 int edit_view_kphase(KApp *a);
-int synth_view_kensemble(KApp *a);
-int edit_view_kensemble(KApp *a);
 int synth_view_kfm2(KApp *a);
 int edit_view_kfm2(KApp *a);
 void env1_curve(const KVal *E, KRect r, int lit);
@@ -323,9 +353,18 @@ void pic_arp(KApp *a);
 void pic_scl(KApp *a);
 /* draw_song.c */
 void page_song(KApp *a);
+extern KRect strip_sq[16], strip_bk[11];   /* the strip's scenes and black keys as drawn (0 wide: not up) */
+int strip_h(void);
+void draw_strip_at(const KApp *a, KRect box);
+void draw_strip(const KApp *a);   /* GLO held: the strip of scenes and mutes (k_strip_rise) */
 /* draw_sheets.c */
 void page_save(const KApp *a);
 void page_settings(const KApp *a);
+#if K_WITH_PLUG_LIST
+extern KRect plugs_target;
+void plug_label(const KPlugRow *p, char *buf, int cap);
+void plug_kb(uint32_t bytes, char *buf, int cap);
+#endif
 void page_tools(const KApp *a);
 void page_menu(KApp *a);
 #if defined(__GNUC__) && !defined(_WIN32)

@@ -167,7 +167,7 @@ int main(void)
         KApp h;
         size_t n2, n3;
         int e2;
-        v2.version = 2;
+        v2.version = 3;   /* (FM2 is 2 since 2026-11-26: a newer one is 3) */
         k_plugin_reset();
         e2 = k_plugin_register(&v2);   /* (its descriptor and DSP: the library loaded above, still open) */
         assert(e2 >= K_ENGINE_COUNT);
@@ -178,12 +178,12 @@ int main(void)
         n2 = k_song_save(&h, song2, sizeof song2);
         assert(n2 > 0);
         k_plugin_reset();
-        assert(k_plugin_load_dir(KREISEL_PLUGIN_DIR) == 3);   /* version 1 here */
+        assert(k_plugin_load_dir(KREISEL_PLUGIN_DIR) == 3);   /* version 2 here */
         k_init(&h);
-        assert(k_song_load(&h, song2, n2) == 0 && k_track_missing(&h, 0) && k_track_newer(&h, 0) && h.missing[0].version == 2);
+        assert(k_song_load(&h, song2, n2) == 0 && k_track_missing(&h, 0) && k_track_newer(&h, 0) && h.missing[0].version == 3);
         n3 = k_song_save(&h, song3, sizeof song3);
         assert(n3 > 0);
-        k_init(&h);   /* a song of version 1: played by version 1 */
+        k_init(&h);   /* a song of version 2: played by version 2 */
         assert(k_song_load(&h, song, n) == 0 && !k_track_missing(&h, 0) && !k_track_newer(&h, 0));
         k_plugin_reset();
         assert(k_plugin_register(&v2) >= K_ENGINE_COUNT);   /* the newer one back: the written-back song plays, its values as made */

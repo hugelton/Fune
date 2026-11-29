@@ -83,7 +83,10 @@ run common/bin/objcopy -O binary -j .text "$OUT/loader/loader.elf" "$OUT/loader/
 # 3. the app: the portable core, the UI and the audio as they are, plus the FM-1 layer
 MCPU=""
 [ -n "$KREISEL_FM1_MCPU" ] && MCPU="-mcpu=$KREISEL_FM1_MCPU"
-APPFLAGS="$CFLAGS $MCPU -isystem $INC -Isrc -Isrc/ui -Ithird_party/pendel-dsp -I$OUT/gen -DKREISEL_FM1_AUDIO=${KREISEL_FM1_AUDIO:-1} -DKREISEL_FM1_BOOTCHECK=${KREISEL_FM1_BOOTCHECK:-1} $("$PY" -I tools/kbuild.py "$BOARD" defines)"   # (the settings: platforms/targets/fm1.toml, smk37.toml)
+# snprintf as newlib's integer-only sniprintf: nothing here prints a float, and the float one pulled svfprintf, dtoa and mprec
+# in (~9.6 KB of the app; 2026-11-21)
+NOFLOATPRINTF="-Dsnprintf=sniprintf -Dvsnprintf=vsniprintf"
+APPFLAGS="$CFLAGS $NOFLOATPRINTF $MCPU -isystem $INC -Isrc -Isrc/ui -Ithird_party/pendel-dsp -I$OUT/gen -DKREISEL_FM1_AUDIO=${KREISEL_FM1_AUDIO:-1} -DKREISEL_FM1_BOOTCHECK=${KREISEL_FM1_BOOTCHECK:-1} ${KREISEL_FM1_USB_HOST:+-DKREISEL_FM1_USB_HOST=1} ${KREISEL_PLUG_LIST:+-DK_WITH_PLUG_LIST=1} $("$PY" -I tools/kbuild.py "$BOARD" defines)"   # (the settings: platforms/targets/fm1.toml, smk37.toml)
 OBJS=""
 for f in $("$PY" -I tools/kbuild.py "$BOARD" sources); do
     o="$OUT/obj/$(basename "$f" .c).o"

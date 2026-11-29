@@ -26,3 +26,25 @@ w = open('platforms/web/dist/kreisel_audio.wasm', 'rb').read()
 open('platforms/web/dist/kreisel_audio.js', 'w').write('window.KREISEL_AUDIO_WASM = "' + base64.b64encode(w).decode() + '";\nwindow.KREISEL_WORKLET = ' + json.dumps(open('platforms/web/worklet.js').read()) + ';\n')
 PY
 echo "built platforms/web/dist/kreisel_audio.wasm (+ .js: the base64 + worklet.js source, for the page)"
+# one file with the module inside, for a viewer that cannot load the script next to the page
+python3 - <<'PY'
+import re
+js = open('platforms/web/dist/kreisel.js').read().replace('</script>', '<\\/script>')
+au = open('platforms/web/dist/kreisel_audio.js').read()
+for src, out in (('index.html', 'standalone.html'), ('plugins.html', 'plugins.html')):
+    html = open('platforms/web/' + src).read()
+    html = html.replace('<script src="dist/kreisel.js"></script>', '<script>' + js + '</script>')
+    html = html.replace('<script src="dist/kreisel_audio.js"></script>', '<script>' + au + '</script>')
+    open('platforms/web/dist/' + out, 'w').write(html)
+PY
+echo "built platforms/web/dist/standalone.html, platforms/web/dist/plugins.html"
+# the version an installed app updates by: a hash of every file that is served (sw.js imports this, so a changed build changes the
+# service worker's bytes and the browser fetches it; the cache is named by it, the old one dropped)
+python3 - <<'PY'
+import hashlib
+h = hashlib.sha256()
+for f in ('app.html', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'sw.js', 'dist/kreisel.js', 'dist/kreisel_audio.js', 'fm1_plugins_sheet.js', 'fm1_plugins.js', 'fune_library.js', 'transfer/transfer.js'):
+    h.update(open('platforms/web/' + f, 'rb').read())
+open('platforms/web/dist/version.js', 'w').write("self.FUNE_VERSION = '" + h.hexdigest()[:12] + "';\n")
+PY
+echo "built platforms/web/dist/version.js ($(cat platforms/web/dist/version.js | tr -d '\n'))"

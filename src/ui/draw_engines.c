@@ -9,26 +9,28 @@ int synth_view_korgan(KApp *a)
     int k;
     if (k_track_missing(a, a->track)) return 0;
 #ifndef KREISEL_BITMAP_FONT
-    if (cv.w == 320 && cv.h == 180) return synth_view_korgan_wide(a);
+    if (cv.w == 320 && (cv.h == 180 || cv.h == 170)) return synth_view_korgan_wide(a);   /* (and the Zero's, 10 px shorter) */
 #endif
-    if (!sk_geom()) return 0;
+    if (!sk_geom() || SK_LY(1) + 6 + ko_bar_h() > whole.y + whole.h - 4) return 0;   /* (no room for the bars: the knobs) */
     sk_frame(a);
     sk_engine_bar(a, row);
-    static const char *const ROT[3] = {"0", "S", "F"}, *const PRC[3] = {"0", "2", "3"};   /* off, slow, fast; off, 2nd, 3rd */
-    {   /* K2 ROTR, K3 VIB, K4 PERC, left to right, with the same room at the sides and between them; VIB / CHO's box in the middle */
-        const int gap = (whole.w - 52 - 52 - 52) / 4;
-        sk_switch_h(a, K_PAGE_SOUND, 0, wx + gap, SK_LY(0), 52, "Rotary", ROT, 1);
-        ko_vibcho(a, 1, wx + (whole.w - 52) / 2, SK_LY(0), 1);
-        sk_switch_h(a, K_PAGE_SOUND, 2, wx + whole.w - gap - 52, SK_LY(0), 52, "Perc", PRC, 1);
+    static const char *const PRC[3] = {"0", "2", "3"};   /* off, 2nd, 3rd */
+    {   /* K2 ROTR, K3 VIB, K4 PERC, left to right, with the same room at the sides and between them, each label centred over its
+         * control (after Doctor Ivanov's panel): ROTARY's half disc, VIB / CHO's knob, PERC's switch */
+        const int gap = (whole.w - 52 - 52 - 52) / 4, px = wx + whole.w - gap - 52, ly = SK_LY(0);
+        ko_rotary_at(a, 0, -1, ly, wx + gap + 26, ly + 51, 34);
+        ko_vibknob_at(a, 1, -1, ly, wx + (whole.w - 52) / 2 - 1, ly + 15);
+        sk_switch_at(a, K_PAGE_SOUND, 2, px + 24 - g_text_w(GF_S, "Perc") / 2, ly, px, ly + 20, 52, "Perc", PRC, 1);
     }
+    const int by = SK_LY(1) + 6;   /* the bars' top */
     {   /* the bars sit in a dark well, not on the wood */
-        const int y0 = SK_LY(1) + 3, y1 = whole.y + whole.h - 4;   /* (the FM-1's: 104) */
+        const int y0 = by - 3, y1 = whole.y + whole.h - 4;   /* (the FM-1's: 104) */
         g_rrect_frame(&cv, wx + 7, y0, whole.w - 14, y1 - y0, 5, 0x0B0806, KO_WELL);
         g_hline_a(&cv, wx + 10, y0 + 1, whole.w - 20, 0x000000, 120);   /* its shadow under the wood's edge */
     }
     for (k = 0; k < 9; k++) {   /* the bars, 24 apart, evenly, the nine centred */
         int i = 3 + k, cx = wx + (whole.w - 8 * 24) / 2 + k * 24;
-        ko_drawbar(a, i, cx, SK_LY(1) + 6, 1);
+        ko_drawbar(a, i, cx, by, 1);
     }
     return 1;
 }
@@ -213,56 +215,6 @@ int edit_view_kphase(KApp *a)
         g_curve16(&cv, p16, 121, 17, k_mix(sk.lcd, SK_LCD_WAVE, k == 2 ? 100 : 35 + k * 20));
     }
     sk_rows(a, K_PAGE_EDIT, L, 7);
-    return 1;
-}
-/* ENSEMBLE: the same 240-square control language as PHASE, with a pale
- * string-machine panel. The SOUND page has three rows of registrations and
- * chorus controls; EDIT shows the chorus motion and tone-shaping controls. */
-int synth_view_kensemble(KApp *a)
-{
-    static const char *const L[11] = {
-        "Violin", "Brass", "Tone", "Ensemble",
-        "Rate", "Depth", "Detune", "Level"
-    };
-    const int row = a->win / 4, wx = whole.x, wy = whole.y;
-    int c;
-    if (cv.w != 240 || cv.h != 240 || k_track_missing(a, a->track)) return 0;
-    sk_frame(a);
-    sk_engine_bar(a, row);
-    sk_control(a, K_PAGE_SOUND, 0, wx + 38, wy + 49, wy + 76, "Bass", 1);
-    sk_control(a, K_PAGE_SOUND, 1, wx + 112, wy + 49, wy + 76, "Cello", 1);
-    sk_control(a, K_PAGE_SOUND, 2, wx + 186, wy + 49, wy + 76, "Viola", 1);
-    for (c = 0; c < 8; c++)
-        sk_control(a, K_PAGE_SOUND, 3 + c,
-                   wx + 33 + 56 * (c & 3),
-                   wy + (c < 4 ? 101 : 153),
-                   wy + (c < 4 ? 128 : 180),
-                   L[c], 1);
-    return 1;
-}
-int edit_view_kensemble(KApp *a)
-{
-    static const char *const L[8] = {"Highpass", "Drive", "Noise", "Env", "Velocity", "", "", ""};
-    const int row = a->win / 4; (void)row;   /* (the FM-1 build has no use for it) */
-    const int depth = a->params[a->track][K_PAGE_SOUND][4 + 8];
-    KRect r;
-    char val[16];
-    int k, q;
-    if (cv.w != 240 || cv.h != 240 || k_track_missing(a, a->track)) return 0;
-    sk_frame(a);
-    snprintf(val, sizeof val, "%d%%", depth * 100 / 127);
-    r = sk_screen("ENSEMBLE", val, 1);
-    for (k = 0; k < 3; k++) {   /* (in integers) */
-        int p16[2 * 97];
-        const int yc = (r.y + r.h / 2 + 6) * 16 << 14, amp = (r.h / 2 - 16) * 16;
-        for (q = 0; q <= 96; q++) {
-            const int y = g_isin((uint32_t)q * 44739243u + (uint32_t)k * 1431655765u);   /* a cycle over the 96, a third apart */
-            p16[2 * q] = (r.x + 8) * 16 + q * (r.w - 16) * 16 / 96;
-            p16[2 * q + 1] = (yc - y * depth * amp / 127) >> 14;
-        }
-        g_curve16(&cv, p16, 97, 17, k_mix(sk.lcd, SK_LCD_WAVE, 95 - 23 * k));
-    }
-    sk_rows(a, K_PAGE_EDIT, L, 5);
     return 1;
 }
 /* FM2 uses PHASE's host-owned panel controls. The custom view is limited
@@ -504,6 +456,13 @@ int lfo_view(KApp *a)
         g_rrect_frame(&cv, r.x + r.w - 62, r.y + 14, 56, r.h - 18, 3, row == 2 ? SK_ARC : sk.lcd_edge, sk.lcd);
         sk_control(a, K_PAGE_LFO, 8, r.x + r.w - 34, r.y + 15, r.y + 40, "Lane", row == 2);
         sk_rows(a, K_PAGE_LFO, D, 8);
+        return 1;
+    }
+    if (k_lfo_own(a)) {   /* an engine's own targets (K_LFO_OWN): RATE WAVE PHS FADE, then its seven depths, two rows in sight, sliding down with SELECT */
+        static const char *const F[4 + K_LFO_OWN_N] = {"Rate", "Wave", "Phase", "Fade", "Vowel", "Shift", "Res", "Breath", "Tone", "Pitch", "Level"};
+        const int row = a->win / 4, top = row >= 2 ? row - 1 : 0;
+        for (q = 0; q < 4 + K_LFO_OWN_N; q++)
+            if (q / 4 >= top && q / 4 <= top + 1) sk_control(a, K_PAGE_LFO, q, SK_CX(q & 3), SK_LY(q / 4 - top + 1), SK_KY(q / 4 - top + 1), F[q], 1);
         return 1;
     }
     sk_rows(a, K_PAGE_LFO, L, 8);

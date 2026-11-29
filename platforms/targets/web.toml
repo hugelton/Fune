@@ -5,7 +5,16 @@
 
 name = "the browser: the screen's module (no audio host: the sound runs in the worklet's, web_audio)"
 status = "kept"            # deprecated
-profile = "handheld"
+
+[screen]
+size = [640, 360]          # (the page's; the app sizes itself to the window: k_profile_custom_like)
+
+[controls]
+input = ["touch"]
+shown = 4
+
+[layout]
+add = ["no_sleep", "no_learn", "menu_tracker", "engine_list", "page_words", "page_tabs", "name_field"]   # the pages named in words (Sound), one icon each, no MIXER cell; the page tabs are the page's (a desktop's tempo at the right); a browser has no screen timer to set and keeps no learned controls; no SEQ key to press three times: the Tracker is a cell of the page list
 
 [build]
 groups = ["core", "audio", "fx", "ui"]   # (audio: the core names its tables, the drum lanes' notes and the built-in engines; the sound itself runs in the worklet's module)

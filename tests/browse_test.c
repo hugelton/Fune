@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <stdlib.h>
+#include <sys/stat.h>
 
 static int16_t f[96000];
 
@@ -50,6 +52,53 @@ int main(void)
     assert(k_browse_open(0) == 4 && k_browse_sel() == 0);                            /* a track with no file: the first */
     k_browse_close(0);
     assert(!k_smp_path(0)[0]);
+
+    {   /* a SoundFont track: its list is of the .sf2 files */
+        char q[400];
+        snprintf(q, sizeof q, "%s/kit.sf2", dir); { FILE *t = fopen(q, "w"); fputs("RIFF", t); fclose(t); }
+        k_browse_set_sf2(1);
+        assert(k_browse_open(3) == 1 && !strcmp(k_browse_name(0), "kit.sf2") && k_browse_ms(0) == 0);
+        k_browse_close(0);
+        k_browse_set_sf2(0);
+        assert(k_browse_open(3) == 4);
+        k_browse_close(0);
+        unlink(q);
+    }
+    {   /* folders: first in the list, OK goes in, ".." back; a track's file in one opens the list there; PRESETS steps in it */
+        char sub[300], q[400];
+        snprintf(sub, sizeof sub, "%s/drums", dir); assert(mkdir(sub, 0755) == 0);
+        snprintf(q, sizeof q, "%s/kick.wav", sub); assert(k_wav_write(q, f, 4410, 1, 44100) == K_WAV_OK);
+        snprintf(q, sizeof q, "%s/snare.wav", sub); assert(k_wav_write(q, f, 2205, 1, 44100) == K_WAV_OK);
+        assert(k_browse_open(2) == 5 && k_browse_kind(0) == K_BROWSE_DIR && !strcmp(k_browse_name(0), "drums"));
+        assert(k_browse_sel() == 1 && !k_browse_folder()[0]);                       /* (no file yet: the first file, not the folder) */
+        assert(k_browse_pick(0) == 0 && !k_smp_path(2)[0]);                          /* on a folder: the track keeps what it has */
+        assert(k_browse_arm() == 0 && !k_browse_armed());                            /* (a folder is never deleted) */
+        assert(k_browse_enter() == 1 && !strcmp(k_browse_folder(), "drums") && k_browse_count() == 3);
+        assert(k_browse_kind(0) == K_BROWSE_UP && k_browse_sel() == 1);
+        assert(k_browse_move(1) == K_WAV_OK && !strcmp(k_smp_path(2), "drums/snare.wav") && k_smp_sample(2));
+        assert(k_browse_enter() == 0);                                               /* a file: not a folder */
+        assert(k_browse_pick(0) == 0 && k_browse_enter() == 1 && !k_browse_folder()[0] && k_browse_sel() == 0);   /* up, the folder in hand */
+        k_browse_close(1);
+        assert(!strcmp(k_smp_path(2), "drums/snare.wav"));
+        assert(k_browse_open(2) == 3 && !strcmp(k_browse_folder(), "drums") && k_browse_sel() == 2);   /* opens where its file is */
+        k_browse_close(1);
+        assert(k_smp_step(2, 1, q, sizeof q) == 0 && !strcmp(q, "drums/kick.wav"));  /* PRESETS: round its own folder */
+        /* delete: asked once, then the file to the trash, the next one to the track; the trash never listed */
+        assert(k_browse_open(2) == 3 && k_browse_arm() == 1 && k_browse_armed());
+        k_browse_disarm();
+        assert(!k_browse_armed() && k_browse_arm() == 1);
+        assert(k_browse_delete() == 0 && !k_browse_armed() && k_browse_count() == 2);
+        assert(!strcmp(k_smp_path(2), "drums/kick.wav") && k_browse_sel() == 1);
+        snprintf(q, sizeof q, "%s/.trash/snare.wav", dir); assert(access(q, F_OK) == 0);
+        snprintf(q, sizeof q, "%s/snare.wav", sub); assert(access(q, F_OK) != 0);
+        k_browse_close(0);                                                          /* (BACK: the deleted one is not put back) */
+        assert(!strcmp(k_smp_path(2), "drums/kick.wav"));
+        assert(k_browse_open(2) == 2 && k_browse_delete() == 0 && k_browse_count() == 1 && !k_smp_path(2)[0]);   /* the last: none */
+        k_browse_close(1);
+        assert(k_browse_open(0) == 5);                                              /* the trash: not listed */
+        k_browse_close(1);
+        snprintf(q, sizeof q, "rm -rf %s/drums %s/.trash", dir, dir); assert(system(q) == 0);
+    }
 
     k_smp_clear_all();
     for (ch = 0; ch < 5; ch++) { snprintf(p, sizeof p, "%s/%s", dir, N[ch]); unlink(p); }

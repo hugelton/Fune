@@ -36,6 +36,10 @@ int k_rec_live(void);
 /* the silence before the first sound cut off (|frame| over threshold), K_REC_PREROLL frames before it kept; none over it: all
  * kept. The frames cut, from the start */
 uint32_t k_rec_trim(int threshold);
+/* the silence after the last sound cut off: keep frames kept after the last frame over threshold (the sound's tail), the last
+ * K_REC_FADE of them faded out (no click at the cut); none over it, or nothing to cut: all kept. The frames cut, from the end */
+#define K_REC_FADE 256
+uint32_t k_rec_trim_tail(int threshold, uint32_t keep);
 /* the frames taken brought up so their peak is near full scale, by at most max_db (a quiet microphone): the gain used, in dB */
 int k_rec_normalize(int max_db);
 /* write the frames taken as a WAV file: K_WAV_OK, or a K_WAV_ERR_* (nothing taken: K_WAV_ERR_TRUNCATED) */

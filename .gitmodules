@@ -1,0 +1,3 @@
+[submodule "extern/fune-plugins"]
+	path = extern/fune-plugins
+	url = https://github.com/hugelton/fune-plugins.git

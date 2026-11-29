@@ -36,6 +36,10 @@ for k in range(257):
     fc = min(20 * 2 ** (10 * k / 256), fs / 6)
     svf_f.append(min(round(32768 * 2 * math.sin(math.pi * fc / fs)), 32767))
 
+# the trapezoidal (TPT) SVF's g = tan(pi fc / fs), Q12, at the same cutoffs, held below 0.45 fs (pd_modules.c's FILTER: stable
+# to the top, where the Chamberlin form stops at fs / 6)
+tpt_g = [round(4096 * math.tan(math.pi * min(20 * 2 ** (10 * k / 256), 0.45 * fs) / fs)) for k in range(257)]
+
 # segment times in samples for a parameter index 0..256: 1 ms .. 10 s, exponential
 times = [max(1, round(fs * 0.001 * 10000 ** (k / 256))) for k in range(257)]
 
@@ -89,9 +93,14 @@ with open(a.out, "w") as f:
 
 #define PD_FS {fs}u
 
-static const int16_t PD_SINE[1025] = {{
+/* the sine: one copy in the image (pd_core.c defines it, PD_SINE_HERE; the host's engines read it too: Kreisel's SINE) */
+#ifdef PD_SINE_HERE
+const int16_t PD_SINE[1025] = {{
 {rows(sine)}
 }};
+#else
+extern const int16_t PD_SINE[1025];
+#endif
 
 static const uint32_t PD_NOTE_INC[128] = {{
 {rows(note_inc, 8)}
@@ -99,6 +108,10 @@ static const uint32_t PD_NOTE_INC[128] = {{
 
 static const int16_t PD_SVF_F[257] = {{
 {rows(svf_f)}
+}};
+
+static const uint16_t PD_TPT_G[257] = {{
+{rows(tpt_g)}
 }};
 
 static const uint32_t PD_TIME[257] = {{

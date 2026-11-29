@@ -15,7 +15,6 @@
 #if K_WITH_SAMPLES
 #include "sampler.h"   /* the Sampler and recording (platforms/sdl/sampler.c) */
 #endif
-#include "kreisel_demo.h"
 #include "ui/draw.h"
 #include "input.h"
 #include "midi.h"
@@ -105,7 +104,6 @@ static void frame(lv_timer_t *t)
 /* the song at power-on: as the SDL build's (platforms/sdl/main.c), the data folder its desk_dir (on the Mac ~/Library/Application
  * Support/Kreisel, on Linux ~/.local/share/kreisel: shared with the desktop build's songs and presets) */
 static int have_store;
-static int any_song(void) { int i; for (i = 0; i < K_SONG_SLOTS; i++) if (k_save_used(K_STORE_SONG, i)) return 1; return 0; }
 static void power_on(const KProfile *p)
 {
     k_init(&app);
@@ -113,10 +111,8 @@ static void power_on(const KProfile *p)
     k_set_layout(&app, k_profile_layout(p));
     if (have_store) {
         k_settings_load(&app);
-        if (KREISEL_DEMO_SONG == 1) k_demo_load(&app);
-        else if (!app.set_v[K_SET_RESTORE] && k_save_boot(&app) == 0) printf("[fune] song: slot %d loaded\n", app.song_from);
-        else if (KREISEL_DEMO_SONG == 2 && !any_song()) k_demo_load(&app);
-    } else if (KREISEL_DEMO_SONG) k_demo_load(&app);
+        if (!app.set_v[K_SET_RESTORE] && k_save_boot(&app) == 0) printf("[fune] song: slot %d loaded\n", app.song_from);
+    }   /* (else the empty song k_init made: a first start) */
 }
 
 void ui_init(void)

@@ -126,6 +126,21 @@ int k_rec_save(const char *path)
 void k_rec_set_live(int on) { atomic_store(&live, on != 0); }
 int k_rec_live(void) { return atomic_load(&live); }
 
+uint32_t k_rec_trim_tail(int threshold, uint32_t keep)
+{
+    const uint32_t n = k_rec_frames();
+    uint32_t last, end, i, f;
+    if (!buf || !n || k_rec_state() != K_REC_IDLE) return 0;
+    for (last = n; last > 0 && (buf[last - 1] < 0 ? -(int32_t)buf[last - 1] : buf[last - 1]) <= threshold; last--) {}
+    if (!last) return 0;   /* (nothing over it: kept as it is) */
+    end = last + keep < n ? last + keep : n;
+    if (end >= n) return 0;
+    f = end - last < K_REC_FADE ? end - last : K_REC_FADE;
+    for (i = 0; i < f; i++) buf[end - f + i] = (int16_t)((int32_t)buf[end - f + i] * (int32_t)(f - i) / (int32_t)(f + 1));
+    atomic_store(&count, end);
+    return n - end;
+}
+
 int k_rec_normalize(int max_db)
 {
     static const uint16_t DB_Q8[25] = {256, 287, 322, 362, 406, 456, 511, 573, 643, 722, 810, 909, 1020, 1144, 1284, 1440,

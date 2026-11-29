@@ -41,7 +41,7 @@ static void klofi_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const
     const uint32_t wave = (uint32_t)clamp(p[P_E0], 0, 3), duty = DUTY[clamp(p[P_E1], 0, 3)], noise = (uint32_t)clamp(p[P_E8], 0, 4);
     const int32_t bits = 16 - clamp(p[P_E2], 0, 7) * 2 - (p[P_E2] >= 7 ? 1 : 0), swp = clamp(p[P_E4], -64, 63), vib = clamp(p[P_E5], 0, 15);
     const int32_t arp = clamp(p[P_E6], 0, 4), rate = clamp(p[P_E7], 1, 8), nlvl = clamp(p[P_E9], 0, 127) * 200, color = clamp(p[P_E10], 0, 127);
-    const int32_t tone = 2048 + clamp(p[P_E11], 0, 127) * 30000 / 127, hold = clamp(p[P_E3], 0, 127) / 8;   /* TONE: the one-pole's step, Q15 */
+    const int32_t tone = 2048 + clamp(p[P_E11], 0, 127) * 30000 / 127, hold = (clamp(p[P_E3], 0, 127) * 15 + 126) / 127;   /* TONE: the one-pole's step, Q15; SRATE: 1 holds already (/ 8 left 1 .. 7 dead) */
     const int32_t lev = clamp(p[P_E13], 0, 127) * 258, vs = clamp(p[P_E14], 0, 127);
     const int32_t velc = v->vel ? (int32_t)((((127 - vs) * 127 + vs * (int32_t)v->vel) << 12) / (127 * (int32_t)v->vel)) : 4096;
     const uint32_t ninc = pitch_inc((uint32_t)clamp(400 + color * 12, 0, 2047)) << 2;   /* the noise's clock: low rumble .. hiss */
@@ -87,7 +87,7 @@ static void klofi_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const
         if (hold) { if (hc-- <= 0) { hc = hold; hv = s; } s = hv; }   /* a lower sample rate */
         lp += mulq15(s - lp, tone);                                 /* TONE */
         s = mulq15(lp, lev);
-        if (velc != 4096) s = k_mulsh(s, velc, 12);
+        if (velc != 4096) s = vel_mul(s, velc);
         out[i] += voice_amp(s, m, i);
     }
     v->ph[0] = ph;

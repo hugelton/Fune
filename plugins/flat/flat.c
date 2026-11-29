@@ -11,16 +11,24 @@
 static void flat_note_on(track_t *t, voice_t *v)
 {
     (void)t;
-    v->ph[1] = v->ph[0] + 0x40000000u;
+    v->ph[1] = v->ph[0];   /* (the second oscillator in phase: a little DTN is a little beating. A quarter apart, version 1's,
+                            * DTN 0 to 1 fell 3.6 dB) */
     v->ph[2] = 0;
-    v->s[0] = v->s[1] = 0;
+    v->s[0] = v->s[1] = v->s[2] = 0;   /* (a retrigger keeps the filter's states: .keep) */
+}
+static uint32_t flat_isqrt(uint32_t x)   /* floor(sqrt(x)), once a block */
+{
+    uint32_t r = 0, b = 1u << 30;
+    while (b > x) b >>= 2;
+    while (b) { if (x >= r + b) { x -= r + b; r = (r >> 1) + b; } else r >>= 1; b >>= 2; }
+    return r;
 }
 
 static int32_t flat_osc(int wave, uint32_t ph, uint32_t inc, int32_t shape)
 {
     int32_t x;
     switch (wave) {
-    case 1: x = osc_tri(ph); break;
+    case 1: x = osc_tri_bl(ph, inc); break;   /* (its corners band-limited over ~690 Hz) */
     case 2: x = osc_saw(ph, inc); break;
     case 3: return osc_pulse(ph, inc, 0x80000000u - (uint32_t)shape * 0xE00000u);   /* SHAPE narrows the square */
     default: x = sine_i(ph); break;
@@ -36,27 +44,39 @@ static void flat_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
 {
     const int16_t *p = t->p;
     const int wave = clamp(p[P_E0], 0, 3);
-    const int32_t shape = clamp(p[P_E1], 0, 127), det = clamp(p[P_E2], 0, 127), sub = clamp(p[P_E3], 0, 127) * 200;
+    const int32_t sub = clamp(p[P_E3], 0, 127) * 200, det = clamp(p[P_E2], 0, 127);
+    int32_t shape = clamp(p[P_E1], 0, 127);
     const int32_t drive = 128 + clamp(p[P_E6], 0, 127) * 4, level = clamp(p[P_E7], 0, 127) * 258;
+    /* DRV: x 1 .. 5 into the soft clip, 1 / sqrt of it out: more of the clip's bend, about as loud (version 1: +10 dB and no
+     * brightness, a second LEVEL) */
+    const int32_t dcomp = drive != 128 ? (int32_t)(524288u / flat_isqrt((uint32_t)drive << 7)) : 4096;   /* Q12: sqrt(128 / drive) */
     const uint32_t inc2 = det ? cents_inc(m->pitch16, det * 30 / 127, m->fine) : m->inc, inc3 = m->inc >> 1;
+    const int32_t cut = clamp((clamp(p[P_E4], 0, 127) << 8) + m->cutoff, 0, 127 << 8), kd = 8192 - clamp(p[P_E5], 0, 127) * 7600 / 127;
     uint32_t ph1 = v->ph[0], ph2 = v->ph[1], ph3 = v->ph[2], i;
     int32_t ic1 = v->s[0], ic2 = v->s[1];
     tsvf_t f;
-    tsvf_coef(&f, clamp((clamp(p[P_E4], 0, 127) << 8) + m->cutoff, 0, 127 << 8), clamp(p[P_E5], 0, 127));
+    tsvf_ramp_t rmp;
+    int ramp;
+    if (shape && wave != 3 && m->inc > (1u << 26))   /* the fold less deep over ~690 Hz (its corners' alias: -20 dB at C8, version 1) */
+        shape = (int32_t)(((uint32_t)shape << 20) / (m->inc >> 6));
+    tsvf_coef_k(&f, cut, kd);
+    ramp = tsvf_ramp(&rmp, &f, cut, kd, &v->s[2]);   /* (the cutoff across the block from the last: no step a block) */
     for (i = 0; i < n; i++) {
         int32_t s = flat_osc(wave, ph1, m->inc, shape);
         if (det) s = (s + flat_osc(wave, ph2, inc2, shape)) >> 1;
-        if (sub) s += mulq15(ph3 < 0x80000000u ? 20000 : -20000, sub);
+        if (sub) s += mulq15((osc_pulse(ph3, inc3, 0x80000000u) * 5) >> 2, sub);   /* (band-limited: +-20480) */
+        if (ramp) tsvf_ramp_step(&rmp, &f);
         s = tsvf_lp(&f, s >> 1, &ic1, &ic2);
-        if (drive != 128) s = softclip((s * drive) >> 7);
-        out[i] += voice_amp(mulq15(s, level), m, i);
+        if (drive != 128) s = mulsh_32(softclip((s * drive) >> 7), (uint32_t)dcomp, 12);
+        out[i] += voice_amp(mulq15(s, level) << 1, m, i);   /* (x 2: version 1 sat ~10 dB under the built-in engines) */
         ph1 += m->inc; ph2 += inc2; ph3 += inc3;
     }
     v->ph[0] = ph1; v->ph[1] = ph2; v->ph[2] = ph3;
     v->s[0] = ic1; v->s[1] = ic2;
 }
 
-static const engine_t FLAT_DSP = {.name = "FLAT", .note_on = flat_note_on, .render = flat_render};
+static const engine_t FLAT_DSP = {.name = "FLAT", .note_on = flat_note_on, .render = flat_render,
+                                  .keep = 0x07};   /* the filter's states and its last cutoff: a retrigger resetting them clicked */
 
 static const char *const WAVES[] = {"Sine", "Tri", "Saw", "Sqr", 0};
 static const KEngine FLAT_DESC = {
@@ -137,7 +157,7 @@ static void flat_draw(const KDraw *g, int id, const int16_t *val, int n)
 
 static const KPluginExt FLAT_EXT = {sizeof(KPluginExt), K_PLUGIN_EXT_VERSION, flat_attach, LAYOUTS,
                                     (uint8_t)(sizeof LAYOUTS / sizeof LAYOUTS[0]), flat_draw};
-static const KPlugin FLAT = {sizeof(KPlugin), K_PLUGIN_ABI, 1, K_PLUG_SYNTH, &FLAT_DESC, &FLAT_DSP,
+static const KPlugin FLAT = {sizeof(KPlugin), K_PLUGIN_ABI, 2, K_PLUG_SYNTH, &FLAT_DESC, &FLAT_DSP,
                              FS, 0, 14, 0, 0, &FLAT_EXT};   /* ~14 us a voice a block (an estimate) */
 
 KREISEL_PLUGIN_EXPORT const KPlugin *kreisel_plugin(void) { return &FLAT; }

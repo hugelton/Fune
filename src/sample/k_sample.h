@@ -24,6 +24,9 @@ typedef struct {
     int channels;                /* 1 or 2 */
     int has_loop;
     uint32_t loop_start, loop_end;   /* frames; loop_end one past the last */
+    const uint32_t *onset;       /* where its hits begin (k_slice.h k_onsets, found at load), in order; 0 none */
+    const uint16_t *onset_str;   /* how strong each */
+    int nonset;
     size_t bytes;                /* the frames' memory */
     int refs;
 } KSample;

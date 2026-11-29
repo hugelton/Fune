@@ -12,8 +12,7 @@
 #define K_ENGINE_NAME_KTRI "Trio"
 #define K_ENGINE_NAME_KLOF "Lofi"
 #define K_ENGINE_NAME_KOGN "Organ"
-#define K_ENGINE_NAME_KENS "Ensemble"
-#define K_ENGINE_NAME_KVEC "Vector"
 #define K_ENGINE_NAME_KFM2 "Digital"
+#define K_ENGINE_NAME_KFMT "Formant"
 #define K_ENGINE_NAME_DRUM "Drum"
 #endif

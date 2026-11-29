@@ -6,7 +6,7 @@
 /* the settings (HOME held), after Felucca's MENU > SYSTEM: a box of rows, the name left and its value right, the row in hand lit.
  * ALGORITHM (or a cursor) picks the row, a knob or SELECT turns it, HOME closes. */
 /* SAVE (kreisel_save.h): the SONG or SOUND side's slots, a window of them around the one in hand; under them the four actions
- * the knobs arm (K1 LOAD, K2 SAVE, K3 NAME, K4 ERASE) and, armed, what OCT+ will do. Over it, while naming, the NAME screen. */
+ * the knobs arm (K1 LOAD, K2 SAVE, K3 NAME, K4 ERASE) and, armed, what SAVE will do. Over it, while naming, the NAME screen. */
 KRect save_target;   /* where the cursor goes on SAVE: the slot in hand, or the NAME screen's letter */
 void page_save(const KApp *a)
 {
@@ -28,6 +28,7 @@ void page_save(const KApp *a)
     if (kind) snprintf(b, sizeof b, "T%d %s", a->track + 1, k_engine_at(a->sound[a->track])->name);   /* where LOAD puts a sound */
     else snprintf(b, sizeof b, "%s", a->song_name[0] ? a->song_name : "");
     g_text_box(&cv, ix + iw / 2, iy, iw / 2 - 6, 18, GF_S, b, th.mid, 1);
+    save_name_r = kind ? (KRect){0, 0, 0, 0} : (KRect){(int16_t)(ix + iw / 2), (int16_t)iy, (int16_t)(iw / 2 - 6), 18};
     if (first > n - rows) first = n - rows;
     if (first < 0) first = 0;
     menu_rows_n = 0;
@@ -58,8 +59,8 @@ void page_save(const KApp *a)
             else g_rrect_frame(&cv, cx, cy, cw, ch, 5, th.edge, th.surf);
             g_text_box(&cv, cx, cy + (ch - 16) / 2, cw, 16, GF_S, a->save_act == K_SAVE_SURE && armed ? "Sure?" : k_save_act_name(act), armed ? th.ink : can ? th.text : th.dim, 0);
         }
-    } else {   /* the device's keys (the FM-1): no knob picks an action; OCT+ on the slot opens a menu of them beside it,
-                * SELECT or ALGORITHM its row, OCT+ does it, OCT- shuts it */
+    } else {   /* the device's keys (the FM-1): no knob picks an action; SAVE on the slot opens a menu of them beside it
+                * (on Save), SELECT or ALGORITHM its row, SAVE does it, HOME shuts it */
         const char *ok = key_name(K_KEY_OK), *no = key_name(K_KEY_CANCEL);
         for (k = 0; k < 4; k++) save_cards[k] = (KRect){0, 0, 0, 0};
         if (a->save_act) {
@@ -75,12 +76,12 @@ void page_save(const KApp *a)
                 g_text_box(&cv, mx + 28, ry, mw - 32, mrh, GF_M, on && a->save_act == K_SAVE_SURE ? "Sure?" : k_save_act_name(act), on ? th.ink : th.text, -1);
             }
         }
-        if (!a->name_open) {   /* the foot: OCT- with its cross, OCT+ with its tick (as NAME's line); what OCT+ does, at the left (NAME: its own) */
+        if (!a->name_open) {   /* the foot: HOME with its cross, SAVE with its tick (as NAME's line); what SAVE does, at the left (NAME: its own) */
             const int ky = bottom - 16;
             int x, w;
             if (a->save_act == K_SAVE_SURE) snprintf(b, sizeof b, "Erase %d?", sel + 1);
             else if (a->save_act) snprintf(b, sizeof b, "%s %d", k_save_act_name(a->save_act), sel + 1);
-            else b[0] = 0;   /* (the slots: OCT+ opens the menu; nothing to say) */
+            else b[0] = 0;   /* (the slots: SAVE opens the menu; nothing to say) */
             w = (b[0] ? g_text_w(GF_S, b) + 10 : 0) + (no ? g_text_w(GF_S, no) + 6 + 4 + 10 + 8 : 0) + g_text_w(GF_S, ok) + 6 + 4 + 10;
             x = ix + (lw - w) / 2;
             if (b[0]) { g_text(&cv, x, ky + (16 - g_text_h(GF_S)) / 2, GF_S, b, th.accent); x += g_text_w(GF_S, b) + 10; }
@@ -144,6 +145,94 @@ void page_save(const KApp *a)
 }
 /* the settings (HOME held): a modal over the page in hand, the page dimmed behind; its tabs as SAVE's, the rows of the tab in hand
  * (the name left, the value right). CLEAR ALL armed: its value in red */
+#if K_WITH_PLUG_LIST
+KRect plugs_target;   /* the row in hand, or the menu's (the cursor's corners) */
+void plug_label(const KPlugRow *p, char *buf, int cap)   /* the engine's name while live, else its id (vrb1) */
+{
+    int k;
+    if (p->name && p->name[0]) { snprintf(buf, (size_t)cap, "%s", p->name); return; }
+    for (k = 0; k < 4 && k < cap - 1; k++) { const char c = (char)(p->uid >> (24 - 8 * k)); buf[k] = c > ' ' && c < 0x7F ? c : '?'; }
+    buf[k] = 0;
+}
+void plug_kb(uint32_t bytes, char *buf, int cap) { snprintf(buf, (size_t)cap, "%uK", (unsigned)((bytes + 1023u) / 1024u)); }
+/* the settings' Plugins list (K_SET_PLUGINS): the settings' box and rows, its title where the
+ * tabs were, the free flash and the places used at its right. A row: the name (the id while not live) and its version, its size, its
+ * state (Live, Off, Fail: the device refused it) and a switch; a mark of the next start beside a switch that changes only then. SAVE on a row:
+ * its menu beside it (On / Off, Erase; Erase dim while live). A switch refused: while it plays a play key, an arrow and a stop key in
+ * its place (stop first); else the switch in red */
+static void page_plugins(const KApp *a, int bx, int by, int bw, int bh, int top, int rh, uint32_t fill, uint32_t hi)
+{
+    const KPlugHost *h = k_plug_host();
+    const int n = h && h->count ? h->count(h->ctx) : 0, ix = bx + 8, iw = bw - 16, fit = (by + bh - 6 - top) / (rh + 2);
+    const int cnt = n < 0 ? 0 : n > K_PLUGS_MAX ? K_PLUGS_MAX : n, sel = a->plugs_sel < cnt ? a->plugs_sel : cnt - 1;
+    int i, first = 0, tw, x;
+    KRect at = {0, 0, 0, 0};
+    KPlugRow ps = {0};
+    char buf[24];
+    tw = g_text_w(GF_S, "Plugins") + 20;
+    g_rrect(&cv, ix, by + 8, tw, 18, 5, hi);
+    g_text_box(&cv, ix, by + 8, tw, 18, GF_S, "Plugins", th.text, 0);
+    snprintf(buf, sizeof buf, "%d/%d", cnt, K_PLUGS_MAX);
+    x = ix + iw - 8 - g_text_w(GF_S, buf);
+    g_text(&cv, x, by + 8 + (18 - g_text_h(GF_S)) / 2, GF_S, buf, th.dim);
+    if (h && h->room) {   /* the free flash: its number lit, the word dim */
+        int w;
+        plug_kb(h->room(h->ctx), buf, sizeof buf);
+        w = g_text_w(GF_S, buf) + 4 + g_text_w(GF_S, "free");
+        x -= 12 + w;
+        x = g_text(&cv, x, by + 8 + (18 - g_text_h(GF_S)) / 2, GF_S, buf, th.mid) + 4;
+        g_text(&cv, x, by + 8 + (18 - g_text_h(GF_S)) / 2, GF_S, "free", th.dim);
+    }
+    menu_rows_n = 0;
+    plugs_target = (KRect){0, 0, 0, 0};
+    if (!cnt) { g_text_box(&cv, ix, top, iw, rh, GF_M, "None", th.dim, 0); return; }
+    if (sel >= fit) first = sel - fit + 1;
+    for (i = first; i < cnt && i < first + fit; i++) {
+        const KRect r = {(int16_t)ix, (int16_t)(top + (i - first) * (rh + 2)), (int16_t)iw, (int16_t)rh};
+        const int in = i == sel, sw = 22, shh = 12, sx = r.x + r.w - 8 - sw, sy = r.y + (r.h - shh) / 2, ty = r.y + (r.h - g_text_h(GF_S)) / 2 + 1;
+        KPlugRow p = {0};
+        if (!h->row || h->row(h->ctx, i, &p) != 0) continue;
+        if (i < (int)(sizeof menu_rows / sizeof menu_rows[0])) { menu_rows[i] = r; menu_rows_n = i + 1; }
+        if (in) { g_rrect(&cv, r.x, r.y, r.w, r.h, 5, hi); plugs_target = r; at = r; ps = p; }
+        plug_label(&p, buf, sizeof buf);
+        x = g_text(&cv, r.x + 8, r.y + (r.h - g_text_h(GF_M)) / 2, GF_M, buf, in ? th.text : p.live ? th.mid : th.dim);
+        snprintf(buf, sizeof buf, "v%u", (unsigned)p.version);
+        if (x + 4 + g_text_w(GF_S, buf) <= sx - 84) g_text(&cv, x + 4, ty, GF_S, buf, th.dim);   /* (a long name: its version in the erase dialog only) */
+        plug_kb(p.size, buf, sizeof buf);   /* the size, right-aligned in its column */
+        g_text_box(&cv, sx - 82, r.y, 28, r.h, GF_S, buf, th.dim, 1);
+        g_text_box(&cv, sx - 50, r.y, 28, r.h, GF_S, p.live ? "Live" : p.refused ? "Fail" : "Off",   /* the state now */
+                   p.live ? th.ok : p.refused ? th.rec : th.dim, -1);
+        if (in && a->plugs_no_ms && a->playing) {   /* refused: it plays (stop first) */
+            const int s = 12, y = r.y + (r.h - s) / 2, px = sx - 22;
+            g_icon(&cv, px, y, s, GI_PLAY, th.ok);
+            g_line(&cv, px + 15, y + s / 2, px + 22, y + s / 2, 1, th.mid);
+            g_line(&cv, px + 19, y + s / 2 - 3, px + 22, y + s / 2, 1, th.mid); g_line(&cv, px + 19, y + s / 2 + 3, px + 22, y + s / 2, 1, th.mid);
+            g_icon(&cv, sx + 10, y, s, GI_STOP, th.text);
+            continue;
+        }
+        if (p.on != p.live && !p.refused) g_icon(&cv, sx - 15, r.y + (r.h - 11) / 2, 11, GI_T_UNDO, th.mid);   /* from the next start */
+        if (in && a->plugs_no_ms) g_rrect_frame(&cv, sx - 1, sy - 1, sw + 2, shh + 2, (shh + 2) / 2, th.rec, fill);
+        g_rrect(&cv, sx, sy, sw, shh, shh / 2, p.on ? (in ? th.accent : k_mix(fill, th.accent, 70)) : k_mix(fill, th.text, 22));
+        g_rrect(&cv, p.on ? sx + sw - shh + 2 : sx + 2, sy + 2, shh - 4, shh - 4, (shh - 4) / 2, p.on ? fill : th.dim);
+    }
+    if (a->plugs_act && at.w) {   /* the row's menu, beside its right end (as SAVE's): the switch's other way, Erase */
+        const int mrh = 20, mw = 84, mh = K_PLUGS_M_ROWS * mrh + 8, mx = at.x + at.w - mw - 4;
+        const int my = at.y + at.h + 2 + mh <= by + bh - 4 ? at.y + at.h + 2 : at.y - mh - 2;
+        g_rrect_frame(&cv, mx, my, mw, mh, 7, th.edge, th.bg);
+        for (i = 0; i < K_PLUGS_M_ROWS; i++) {
+            const int on = i == a->plugs_mrow, ry = my + 4 + i * mrh, can = i != K_PLUGS_M_ERASE || !ps.live;
+            const uint32_t c = on ? th.ink : can ? th.text : th.dim;
+            if (on) { flat_fill(mx + 4, ry, mw - 8, mrh, 5, can ? th.sel : k_mix(th.bg, th.text, 20)); plugs_target = (KRect){(int16_t)(mx + 4), (int16_t)ry, (int16_t)(mw - 8), (int16_t)mrh}; }
+            if (i == K_PLUGS_M_SWITCH) {   /* a small switch as it will be */
+                const int ssx = mx + 9, ssy = ry + (mrh - 8) / 2;
+                g_rrect(&cv, ssx, ssy, 14, 8, 4, !ps.on ? (on ? th.ink : th.accent) : k_mix(th.bg, th.text, 30));
+                g_rrect(&cv, !ps.on ? ssx + 8 : ssx + 2, ssy + 2, 4, 4, 2, on ? th.sel : th.bg);
+            } else g_icon(&cv, mx + 10, ry + (mrh - 12) / 2, 12, GI_T_CLEAR, on && can ? th.ink : th.dim);
+            g_text_box(&cv, mx + 28, ry, mw - 32, mrh, GF_M, i == K_PLUGS_M_ERASE ? "Erase" : ps.on ? "Off" : "On", on && !can ? th.dim : c, -1);
+        }
+    }
+}
+#endif
 void page_settings(const KApp *a)
 {
     const int bx = MARGIN + 6, by = HEAD_H + 10, bw = cv.w - 2 * (MARGIN + 6), room = cv.h - by - 8;
@@ -162,6 +251,9 @@ void page_settings(const KApp *a)
     g_rrect_a(&cv, 0, 0, cv.w, cv.h, 0, 0x000000, MENU_VEIL);   /* the page behind it sunk (flat: no shadow) */
     g_rrect_frame(&cv, bx, by, bw, bh, 10, rim, fill);
     set_box = (KRect){bx, by, bw, bh};
+#if K_WITH_PLUG_LIST
+    if (a->plugs_open) { page_plugins(a, bx, by, bw, bh, top, rh, fill, hi); return; }
+#endif
     for (k = 0; k < k_setting_tabs(a); k++) {   /* the tabs */
         const int tw = 70, tx = ix + k * (tw + 4);
         set_tabs[k] = (KRect){tx, by + 8, tw, 18};
@@ -187,12 +279,12 @@ void page_settings(const KApp *a)
 /* the tools' list (a long press on STEP, DRUM, ROLL: kreisel_seqtool.c), drawn so the pattern stays in sight as a tool is tried on it:
  * a column on the right of a wide screen, a box over the cards at the foot of a narrow one (the FM-1). A row: the
  * tool's name, its values on the right; the row in hand filled. The rows scroll to keep it in sight. */
-static GIcon tool_icon(KTool t)
+GIcon tool_icon(KTool t)
 {
     static const GIcon I[K_TOOL_COUNT] = {[K_TOOL_CLEAR] = GI_T_CLEAR, [K_TOOL_FILL] = GI_T_FILL, [K_TOOL_RANDOM] = GI_T_RANDOM,
         [K_TOOL_EUCLID] = GI_T_EUCLID, [K_TOOL_SHIFT] = GI_T_SHIFT, [K_TOOL_REVERSE] = GI_T_REVERSE, [K_TOOL_TRANSPOSE] = GI_P_TRANSPOSE,
         [K_TOOL_COPY] = GI_T_COPY, [K_TOOL_PASTE] = GI_T_PASTE, [K_TOOL_HUMANIZE] = GI_T_HUMANIZE, [K_TOOL_UNDO] = GI_T_UNDO,
-        [K_TOOL_SC_INSERT] = GI_T_INSERT, [K_TOOL_SC_DUP] = GI_T_COPY, [K_TOOL_SC_DELETE] = GI_T_DELETE, [K_TOOL_SC_CLEAR] = GI_T_CLEAR, [K_TOOL_DUP] = GI_T_COPY, [K_TOOL_SN_DUP] = GI_T_COPY, [K_TOOL_FX_DUP] = GI_T_COPY,
+        [K_TOOL_SC_INSERT] = GI_T_INSERT, [K_TOOL_SC_DUP] = GI_T_COPY, [K_TOOL_SC_DELETE] = GI_T_DELETE, [K_TOOL_SC_CLEAR] = GI_T_CLEAR, [K_TOOL_SC_TAKE] = GI_RECORD, [K_TOOL_SC_STORE] = GI_SAVE, [K_TOOL_DUP] = GI_T_COPY, [K_TOOL_SN_DUP] = GI_T_COPY, [K_TOOL_FX_DUP] = GI_T_COPY,
         [K_TOOL_SN_INIT] = GI_T_INIT, [K_TOOL_SN_RANDOM] = GI_T_RANDOM, [K_TOOL_SN_COPY] = GI_T_COPY, [K_TOOL_SN_PASTE] = GI_T_PASTE,
         [K_TOOL_MX_LEVELS] = GI_PAGE_MIXER, [K_TOOL_MX_PANS] = GI_T_PAN, [K_TOOL_MX_SENDS] = GI_PAGE_BUS, [K_TOOL_MX_UNMUTE] = GI_T_UNMUTE,
         [K_TOOL_FX_SWAP] = GI_T_SWAP, [K_TOOL_FX_INIT] = GI_T_INIT, [K_TOOL_FX_COPY] = GI_T_COPY, [K_TOOL_FX_PASTE] = GI_T_PASTE,
@@ -208,9 +300,10 @@ static const char *tool_says(KTool t)
     case K_TOOL_TRANSPOSE: return "Notes up or down"; case K_TOOL_HUMANIZE: return "Velocities loosened";
     case K_TOOL_REVERSE: return "Back to front"; case K_TOOL_COPY: return "Keep it to paste";
     case K_TOOL_PASTE: return "The copy over this"; case K_TOOL_CLEAR: return "Remove the notes";
-    case K_TOOL_UNDO: return "The last tool undone"; case K_TOOL_SC_INSERT: return "An empty scene here";
-    case K_TOOL_SC_DUP: return "This scene over another"; case K_TOOL_SC_DELETE: return "Remove this scene";
-    case K_TOOL_SC_CLEAR: return "Scenes emptied"; case K_TOOL_DUP: return "This one over another";
+    case K_TOOL_UNDO: return "The last tool undone"; case K_TOOL_SC_INSERT: return "The scene playing here";
+    case K_TOOL_SC_DUP: return "This entry again"; case K_TOOL_SC_DELETE: return "Remove this entry";
+    case K_TOOL_SC_CLEAR: return "The chain emptied"; case K_TOOL_SC_TAKE: return "What you played, as the chain";
+    case K_TOOL_SC_STORE: return "What plays, into this scene"; case K_TOOL_DUP: return "This one over another";
     case K_TOOL_SN_DUP: return "This sound over another"; case K_TOOL_FX_DUP: return "These inserts on another track"; case K_TOOL_SN_INIT: return "The engine's defaults";
     case K_TOOL_SN_RANDOM: return "Values moved at random"; case K_TOOL_SN_COPY: return "Keep the sound";
     case K_TOOL_SN_PASTE: return "The copied sound here"; case K_TOOL_MX_LEVELS: return "Every level at 0 dB";
@@ -233,7 +326,7 @@ void page_tools(const KApp *a)
     const int rh = g_text_h(f) + (big ? 10 : 6), head = g_text_h(GF_S) + 6;
     const int knobs = !(a->lay & (K_LAY_SHEET_CURSOR | K_LAY_SHEET_POINTER));   /* (the sheet's kind) */
     const int foot = a->tools_open && key_name(K_KEY_OK) && !rail.w && cv.w < 320 ? 20 + (knobs ? 22 : 0) : 0;   /* a device with keys for yes and
-                                                 * no: what OCT+ will do, at the foot (the keys alone said nothing); a
+                                                 * no: what SAVE will do, at the foot (the keys alone said nothing); a
                                                  * knobs device: the tool's values over it, each where its knob is */
     const int acc = (prof->input & K_IN_MOUSE) && a->tools_open, ex = acc ? tools_open_h(a, k_tools_item(a, a->tools_sel)) : 0;
     KRect b;
@@ -248,9 +341,9 @@ void page_tools(const KApp *a)
                                                  * flat, no shadow, its face a step lighter than the page */
     g_rrect_frame(&cv, b.x, b.y, b.w, b.h, 7, rail.w ? k_mix(th.surf, th.text, 16) : k_mix(th.surf, th.text, 22), rail.w ? k_mix(th.bg, th.surf, 70) : th.surf);
     if (a->page == K_PAGE_SONG) {   /* (what the tools work on: the scene, the sound, every track, the inserts, the lane, the pattern) */
-        int sc = a->song_scene;
-        if (a->focus_count && a->focus[a->focused].kind == K_NODE_SCENE) sc = a->focus[a->focused].index % K_SCENES;
-        snprintf(title, sizeof title, "Tools  Scene %d", sc + 1);
+        const int e = k_chain_entry(a);
+        if (e < k_chain_len(a)) snprintf(title, sizeof title, "Tools  Scene %d", a->chain[e].scene + 1);
+        else snprintf(title, sizeof title, "Tools  Chain");
     } else if (a->page == K_PAGE_MIXER || a->page == K_PAGE_TRACKS) snprintf(title, sizeof title, "Tools  All tracks");
     else if (a->page == K_PAGE_FX) snprintf(title, sizeof title, "Tools  FX %d", a->track + 1);
     else if ((a->page == K_PAGE_SOUND || a->page == K_PAGE_EDIT) && !drum) snprintf(title, sizeof title, "Tools  Sound %d", a->track + 1);
@@ -271,7 +364,7 @@ void page_tools(const KApp *a)
         }
     }
     g_text(&cv, b.x + 8, b.y + 3, GF_S, title, th.mid);
-    if (foot) {   /* the foot: [OCT+] what it will do (the tool, its value: "Duplicate -> 2" with the arrow, "Clear One"), [OCT-] */
+    if (foot) {   /* the foot: [HOME] Cancel, [SAVE] what it will do (the tool, its value: "Duplicate -> 2" with the arrow, "Clear One") */
         const KTool t = k_tools_item(a, a->tools_sel);
         const char *ok = key_name(K_KEY_OK), *no = key_name(K_KEY_CANCEL);
         char what[32], v0[12], v1[12];
@@ -298,11 +391,11 @@ void page_tools(const KApp *a)
         else if (v0[0]) snprintf(what, sizeof what, "%s %s", k_tool_name(t), v0);
         else snprintf(what, sizeof what, "%s", k_tool_name(t));
         g_fill(&cv, b.x + 6, fy - 1, b.w - 12, 1, k_mix(th.bg, th.text, 14));
-        w = keycap_w(ok) + 6 + g_text_w(GF_S, what) + (no ? 12 + keycap_w(no) : 0);
-        x = b.x + (b.w - w) / 2;
-        x += keycap(x, fy + 2, ok, 1) + 6;
+        if (no) { x = b.x + 8; x += keycap_n(x, fy + 2, no, 0) + 4; g_text(&cv, x, fy + 2 + (16 - g_text_h(GF_S)) / 2, GF_S, "Cancel", th.mid); }
+        w = keycap_w(ok) - 6 + 4 + g_text_w(GF_S, what);
+        x = b.x + b.w - 8 - w;
+        x += keycap_n(x, fy + 2, ok, 1) + 4;
         g_text(&cv, x, fy + 2 + (16 - g_text_h(GF_S)) / 2, GF_S, what, th.accent);
-        if (no) keycap(x + g_text_w(GF_S, what) + 12, fy + 2, no, 0);
     }
     vis = (b.h - head - foot - 4 - ex) / (rh + 2);
     tool_slider[0] = tool_slider[1] = tool_btn[0] = tool_btn[1] = (KRect){0, 0, 0, 0};
@@ -385,6 +478,20 @@ void page_tools(const KApp *a)
     }
 }
 /* the page menu on a touch screen: tiles, four across (a row of them each up / down: KApp.menu_cols), the page's icon over its name */
+
+/* a cell of the list of pages: its page's name and icon; the Tracker cell (K_LAY_MENU_TRACKER) says what it is */
+static const char *menu_cell_name(const KApp *a, int i) { return k_menu_tracker(a, i) ? "Tracker" : track_page_name(a, k_menu_page(a, i)); }
+static GIcon menu_cell_icon(const KApp *a, int i)
+{
+    const KPage p = k_menu_page(a, i);
+    if (a->lay & K_LAY_PAGE_WORDS) {   /* one icon a page (Fukiai's, placeholders until the owner's own): no two cells alike */
+        if (k_menu_tracker(a, i)) return GI_T_PASTE;   /* the Tracker: a sheet of rows */
+        if (p == K_PAGE_TRACKS) return GI_T_FILL;   /* the tracks: a grid of four */
+        if (p == K_PAGE_SCL) return GI_P_TUNE;   /* the scale: a tuning fork (ROLL keeps the keys) */
+    }
+    return page_icon(p);
+}
+
 static void page_tiles(KApp *a)
 {
     int ix = whole.x + PAD, iy = whole.y + PAD, iw = whole.w - 2 * PAD, ih = whole.h - 2 * PAD;
@@ -396,7 +503,7 @@ static void page_tiles(KApp *a)
     if (th_ > 96) th_ = 96;
     if (th_ < isz + g_text_h(f) + 10) isz = ICON;
     a->menu_cols = cols;
-    g_text(&cv, ix + 8, iy + 2, GF_S, k_group_name(a->menu_group), th.mid);
+    g_text(&cv, ix + 8, iy + 2, GF_S, ui_group_name(a, a->menu_group), th.mid);
     menu_config = (KRect){0, 0, 0, 0};
     if (a->menu_group == K_GROUP_ALL && K_SETTINGS > 0) {   /* the page switcher: the settings too, top right (Config) */
         const int cw = g_text_w(GF_S, "Config") + ICON + 16, chh = g_text_h(GF_S) + 6;
@@ -416,12 +523,12 @@ static void page_tiles(KApp *a)
         if (sel) flat_fill( r.x, r.y, r.w, r.h, 6, th.sel);
         else g_rrect_frame(&cv, r.x, r.y, r.w, r.h, 6, k_mix(th.surf, th.text, 14), k_mix(th.surf, th.text, 5));
         if (r.h < ICON + g_text_h(f) + 8) {   /* a short tile (the Zero's): the icon at the left, the name beside it */
-            g_icon2(&cv, r.x + 5, r.y + (r.h - ICON) / 2, ICON, page_icon(k_menu_page(a, i)), k_mix(sel ? th.accent : th.surf, sel ? th.ink : th.text, 25), sel ? th.ink : th.mid);
-            g_text_box(&cv, r.x + 5 + ICON + 4, r.y, r.w - ICON - 12, r.h, f, track_page_name(a, k_menu_page(a, i)), sel ? th.ink : th.text, -1);
+            g_icon2(&cv, r.x + 5, r.y + (r.h - ICON) / 2, ICON, menu_cell_icon(a, i), k_mix(sel ? th.accent : th.surf, sel ? th.ink : th.text, 25), sel ? th.ink : th.mid);
+            g_text_box(&cv, r.x + 5 + ICON + 4, r.y, r.w - ICON - 12, r.h, f, menu_cell_name(a, i), sel ? th.ink : th.text, -1);
             continue;
         }
-        g_icon2(&cv, r.x + (r.w - isz) / 2, cy, isz, page_icon(k_menu_page(a, i)), k_mix(sel ? th.accent : th.surf, sel ? th.ink : th.text, 25), sel ? th.ink : th.mid);
-        g_text_box(&cv, r.x + 3, cy + isz + 4, r.w - 6, g_text_h(f), f, track_page_name(a, k_menu_page(a, i)), sel ? th.ink : th.text, 0);
+        g_icon2(&cv, r.x + (r.w - isz) / 2, cy, isz, menu_cell_icon(a, i), k_mix(sel ? th.accent : th.surf, sel ? th.ink : th.text, 25), sel ? th.ink : th.mid);
+        g_text_box(&cv, r.x + 3, cy + isz + 4, r.w - 6, g_text_h(f), f, menu_cell_name(a, i), sel ? th.ink : th.text, 0);
     }
 }
 void page_menu(KApp *a)
@@ -433,7 +540,7 @@ void page_menu(KApp *a)
     flat_box(whole);
     if (rh > 26) rh = 26;
     g_text(&cv, ix + 8, iy + 2, GF_S,
-           a->menu_is_hold ? "HOLD, TURN, RELEASE" : k_group_name(a->menu_group), th.mid);
+           a->menu_is_hold ? "HOLD, TURN, RELEASE" : ui_group_name(a, a->menu_group), th.mid);
     menu_rows_n = n;
     if (a->menu_group == K_GROUP_ALL && K_SETTINGS > 0 && n < (int)(sizeof menu_rows / sizeof menu_rows[0])) {   /* Config: a row after the pages */
         const KRect r = {ix, top + n * (rh + 2), iw, rh};
@@ -448,7 +555,7 @@ void page_menu(KApp *a)
         int sel = i == a->menu_selected;
         menu_rows[i] = r;
         if (sel) flat_fill( r.x, r.y, r.w, r.h, 5, th.sel);
-        g_icon2(&cv, r.x + 10, r.y + (r.h - ICON) / 2, ICON, page_icon(k_menu_page(a, i)), k_mix(sel ? th.accent : th.surf, sel ? th.ink : th.text, 25), sel ? th.ink : th.mid);
-        g_text_box(&cv, r.x + 10 + ICON + 8, r.y, r.w - 20 - ICON - 8, r.h, GF_M, track_page_name(a, k_menu_page(a, i)), sel ? th.ink : th.text, -1);
+        g_icon2(&cv, r.x + 10, r.y + (r.h - ICON) / 2, ICON, menu_cell_icon(a, i), k_mix(sel ? th.accent : th.surf, sel ? th.ink : th.text, 25), sel ? th.ink : th.mid);
+        g_text_box(&cv, r.x + 10 + ICON + 8, r.y, r.w - 20 - ICON - 8, r.h, GF_M, menu_cell_name(a, i), sel ? th.ink : th.text, -1);
     }
 }

@@ -26,7 +26,7 @@ A new device: a file here with `[screen]` and `[controls]`, its name in `[profil
 | `[controls]` `input` | any of `knobs`, `keys` (a music key bed), `pad`, `touch`, `keyboard`, `mouse`: it is given only these |
 | `[controls]` `knobs`, `shown` | its knobs (encoders under the screen); the cards in a row |
 | `[controls]` `keys` | its own keys' caps by role (ARM1..4, OK, CANCEL, SAVE), where it has them |
-| `[layout]` `add`, `drop` | its own layout flags over what size and inputs give: `leds`, `preset_pop`, `connect` |
+| `[layout]` `add`, `drop` | its own layout flags over what size and inputs give: `leds`, `preset_pop`, `connect`, `page_words` (the pages named in words, as Sound), `page_tabs` (the web: the page tabs in the header, the tempo at the right) |
 
 The layout itself follows from the size and the inputs (`k_profile_layout`, `src/ui/draw.c`): a device needs `[layout]` only
 for what is its alone (the FM-1's LEDs).

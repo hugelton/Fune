@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
 /* Kreisel's ORGAN: a tonewheel drawbar organ. Nine sines a voice at the drawbar footages 16' 5 1/3' 8' 4' 2 2/3' 2' 1 3/5'
- * 1 1/3' 1' (0.5, 1.5, 1, 2, 3, 4, 5, 6, 8 times the note), each bar 0 .. 8 (about 3 dB a step), on their own free-running
+ * 1 1/3' 1' (0.5, 1, 2, 4, 8 times the note; the others tempered, as the wheels: 1.498, 2.997, 5.040, 5.993), each bar 0 .. 8 (about 3 dB a step), on their own free-running
  * phases (a note starts wherever its wheels are); a partial above ~6 kHz folds back an octave, as the top of a tonewheel set.
  * The louder the registration the less each bar gets (a soft normalisation). PERC: a decaying 2nd (4') or 3rd (2 2/3')
  * harmonic, single-triggered (legato gets none), normal or soft (PVOL), fast or slow (PDCY); with it on the 1' bar is silent
@@ -27,17 +27,22 @@ static const uint32_t KO_FOLD_LIM[KO_NP] = {   /* the note's increment above whi
 static const int32_t KO_ROT_SPD[2][3] = {{0, KO_HZ(0.8), KO_HZ(6.7)},    /* high rotor: OFF (stops), SLOW, FAST */
                                          {0, KO_HZ(0.7), KO_HZ(5.8)}};   /* low rotor */
 
-static inline uint32_t ko_ratio(uint32_t k, uint32_t x)   /* the partial's increment from the note's, by shift and add */
+/* the partial's increment from the note's. The octave bars by a shift; the others tempered, as a tonewheel organ takes them from
+ * the wheels of the notes a fifth, a twelfth, a seventeenth, a nineteenth up (2^(7/12), 2^(19/12), 2^(28/12), 2^(31/12), Q16): a
+ * chord's partials then meet the other notes' at their pitch. The pure ratios (3/2, 3, 5, 6) beat against a tempered note's:
+ * C4 + E4, C's 1 3/5' against E's 2', ~10 Hz, heard as a flutter (2026-11-24). Once a block a partial: a 32 x 32 multiply. */
+static inline uint32_t ko_tmp(uint32_t x, uint32_t r) { return (uint32_t)(((uint64_t)x * r) >> 16); }
+static inline uint32_t ko_ratio(uint32_t k, uint32_t x)
 {
     switch (k) {
     case 0: return x >> 1;
-    case 1: return x + (x >> 1);
+    case 1: return ko_tmp(x, 98193u);    /* 5 1/3': 1.4983 */
     case 2: return x;
     case 3: return x << 1;
-    case 4: return x * 3u;
+    case 4: return ko_tmp(x, 196386u);   /* 2 2/3': 2.9966 */
     case 5: return x << 2;
-    case 6: return x * 5u;
-    case 7: return x * 6u;
+    case 6: return ko_tmp(x, 330281u);   /* 1 3/5': 5.0397 */
+    case 7: return ko_tmp(x, 392772u);   /* 1 1/3': 5.9932 */
     default: return x << 3;
     }
 }
@@ -47,7 +52,7 @@ typedef struct {                 /* a part's, once a block (korgan_block) */
     int32_t pk, plev;            /* percussion: its partial (KO_NP: off), its level Q15 */
     uint32_t pdec;               /* its decay a block, Q16 */
     int32_t clk;                 /* click level, Q15 */
-    int32_t dg, dcomp;           /* drive gain Q8, its make-up Q8 (0: no drive) */
+    int32_t dg, dcomp, dmix;     /* drive gain Q8, its make-up Q8 (0: no drive); DRV 1 .. 15: how much of DRV 16's is mixed in (drv_in) */
     int32_t lev;                 /* LEVEL, Q14 */
     uint32_t rph[2], vph;        /* the rotors' phases (0 high, 1 low), the vibrato's */
     int32_t rsp[2];              /* the rotors' speeds */
@@ -69,8 +74,19 @@ static ko_vc_t ko_v[NPART][NVOICE];
 
 static uint32_t ko_part(const track_t *t) { return (uint32_t)(t - trk) % NPART; }
 
+/* the sine's slope between its points (SINE[i + 1] - SINE[i]), made once (2 KB of RAM, no flash): an interpolated partial then
+ * takes one load and no subtraction a sample, the same value as sine_i */
+static int16_t ko_sd[1024];
+static uint8_t ko_sd_made;
+static inline int32_t ko_sine(uint32_t ph)
+{
+    const uint32_t i = ph >> 22;
+    return SINE[i] + ((ko_sd[i] * (int32_t)((ph >> 7) & 0x7FFFu)) >> 15);
+}
+
 static void korgan_block(track_t *t)
 {
+    if (!ko_sd_made) { uint32_t j; for (j = 0; j < 1024u; j++) ko_sd[j] = (int16_t)(SINE[j + 1u] - SINE[j]); ko_sd_made = 1; }
     ko_trk_t *T = &ko_t[ko_part(t)];
     const int16_t *p = t->p;
     static const int16_t VIBD[4] = {0, 229, 459, 918};   /* +-0.35 %, 0.7 %, 1.4 % of the pitch (Q16) */
@@ -90,7 +106,8 @@ static void korgan_block(track_t *t)
     T->pdec = p[P_E13] ? FE_WHEEL_PDEC_SLOW : FE_WHEEL_PDEC_FAST;      /* tau 0.6 s / 0.15 s */
     T->clk = clamp(p[P_E14], 0, 127) * 180;
     if (p[P_E15] > 0) {                                                /* y = 6 / (2 + g) tanh(g x / 2) */
-        T->dg = 256 + clamp(p[P_E15], 0, 127) * 6;
+        T->dg = 256 + drv_amt(clamp(p[P_E15], 0, 127)) * 6;
+        T->dmix = clamp(p[P_E15], 0, 127);
         T->dcomp = (6 * 256 * 256) / (512 + T->dg);
     } else T->dg = 0;
     T->lev = clamp(p[P_E16], 0, 127) * 129;
@@ -132,6 +149,9 @@ static void korgan_note_on(track_t *t, voice_t *v)
     V->gate = 1;
 }
 
+/* the partials read with interpolation (sine_i): the lower six; the top three (1 3/5', 1 1/3', 1') a plain lookup, as before: the
+ * interpolation costs (the FM-1: Organ's six voices +8 % with it on three bars), and their error lies over 3 kHz of a C5 */
+#define KO_INTERP 6u
 static void korgan_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m)
 {
     const ko_trk_t *T = &ko_t[ko_part(t)];
@@ -155,10 +175,12 @@ static void korgan_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, cons
         V->gp[k] = g1;
         if (!g0 && !g1) { V->ph[k] = ph + inc * n; continue; }
         if (g0 == g1) {
-            for (i = 0; i < n; i++) { ph += inc; acc[i] += (SINE[ph >> 22] * g1) >> 15; }
+            if (k < KO_INTERP) for (i = 0; i < n; i++) { ph += inc; acc[i] += (ko_sine(ph) * g1) >> 15; }   /* (interpolated: a plain lookup was -55 dB) */
+            else for (i = 0; i < n; i++) { ph += inc; acc[i] += (SINE[ph >> 22] * g1) >> 15; }
         } else {                                                       /* the gain ramps over the block (CTL = 32) */
             int32_t gq = g0 << 5, dg = g1 - g0;
-            for (i = 0; i < n; i++) { ph += inc; gq += dg; acc[i] += (SINE[ph >> 22] * (gq >> 5)) >> 15; }
+            if (k < KO_INTERP) for (i = 0; i < n; i++) { ph += inc; gq += dg; acc[i] += (ko_sine(ph) * (gq >> 5)) >> 15; }
+            else for (i = 0; i < n; i++) { ph += inc; gq += dg; acc[i] += (SINE[ph >> 22] * (gq >> 5)) >> 15; }
         }
         V->ph[k] = ph;
     }
@@ -182,11 +204,12 @@ static void korgan_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, cons
     }
     if (T->dg) {
         const int32_t dg = T->dg, dcomp = T->dcomp;
-        for (i = 0; i < n; i++) acc[i] = (softclip((acc[i] * dg) >> 9) * dcomp) >> 8;
+        if (T->dmix < DRV_IN) for (i = 0; i < n; i++) acc[i] = drv_in(acc[i], (softclip((acc[i] * dg) >> 9) * dcomp) >> 8, T->dmix);
+        else for (i = 0; i < n; i++) acc[i] = (softclip((acc[i] * dg) >> 9) * dcomp) >> 8;
     }
     for (i = 0; i < n; i++) {   /* acc: Q15 with headroom to 4.0 */
         int32_t s = ((acc[i] >> 1) * T->lev) >> 14;
-        if (velc != 4096) s = k_mulsh(s, velc, 12);
+        if (velc != 4096) s = vel_mul(s, velc);
         out[i] += shl(voice_amp(s, m, i), 1);
     }
 }

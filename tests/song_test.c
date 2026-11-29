@@ -3,6 +3,10 @@
 #include "kreisel.h"
 #include "kreisel_engine.h"
 #include "kreisel_song.h"
+#include "fixtures/fixture.h"
+#if K_WITH_SAMPLES
+#include "sample/k_smp.h"
+#endif
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -42,11 +46,12 @@ static void check_valid(const KApp *a)
             assert(!n->len || ((n->at >> 4) < 4 && n->len <= K_STEPS - (n->at & 15) && n->note <= 127 && n->vel >= 1 && n->vel <= 127)); }
         for (s = 0; s < K_LANES; s++) for (i = 0; i < 5; i++) assert(a->lane_p[t][s][i] >= 0 && a->lane_p[t][s][i] <= (i ? 127 : K_DRUM_PIECES - 1));
         for (p = 0; p < K_PAGE_COUNT; p++) { const KParamDesc *d = (p == K_PAGE_LFO || p == K_PAGE_ARP || p == K_PAGE_SCL) ? k_page_desc((KPage)p) : 0;
-            for (i = 0; d && i < (p == K_PAGE_LFO ? 8 : 4); i++) assert(a->params[t][p][i] == k_param_clamp(&d[i], a->params[t][p][i])); }
+            for (i = 0; d && i < (p == K_PAGE_LFO ? 8 : p == K_PAGE_ARP ? 5 : 4); i++) assert(a->params[t][p][i] == k_param_clamp(&d[i], a->params[t][p][i])); }
         for (i = 0; i < 4; i++) { int v = a->params[t][K_PAGE_MIXER][i]; assert(v >= 0 && v <= 100); }
         assert(a->params[t][K_PAGE_FX][0] >= 0 && a->params[t][K_PAGE_FX][0] < K_FX_TYPES && a->params[t][K_PAGE_FX][4] >= 0 && a->params[t][K_PAGE_FX][4] < K_FX_TYPES);
     }
-    for (s = 0; s < K_SCENES; s++) for (t = 0; t < K_TRACKS; t++) assert(a->song[s][t] <= 4);
+    for (s = 0; s < K_SCENES; s++) for (t = 0; t < K_TRACKS; t++) assert(a->scene[s][t] <= 4 || a->scene[s][t] == K_SCENE_FREE);
+    for (s = 0; s < K_CHAIN; s++) assert(a->chain[s].bars <= K_CHAIN_BARS && a->chain[s].scene < K_SCENES);
 }
 /* a song with everything varied, in range */
 static void randomize(KApp *a)
@@ -54,7 +59,9 @@ static void randomize(KApp *a)
     int t, s, l, p, i;
     k_init(a);
     a->bpm = rr(40, 240); a->swing = rr(0, 100); a->clock_src = rr(0, 2); a->mute = (uint8_t)rr(0, 15); a->solo = (uint8_t)rr(0, 15);
-    for (s = 0; s < K_SCENES; s++) for (t = 0; t < K_TRACKS; t++) a->song[s][t] = (uint8_t)rr(0, 4);
+    for (s = 0; s < K_SCENES; s++) if (rr(0, 2)) for (t = 0; t < K_TRACKS; t++) a->scene[s][t] = (uint8_t)rr(0, 4);   /* (a third not used) */
+    for (s = rr(0, K_CHAIN); s > 0; s--) k_chain_insert(a, rr(0, K_CHAIN), rr(0, K_SCENES - 1), rr(1, K_CHAIN_BARS));
+    a->chain_loop = (uint8_t)rr(0, 1);
     for (t = 0; t < K_TRACKS; t++) {
         const KEngine *e;
         a->sound[t] = rr(0, K_ENGINE_COUNT - 1); e = k_engine_at(a->sound[t]);
@@ -67,7 +74,7 @@ static void randomize(KApp *a)
             const KParamDesc *d = (p == K_PAGE_LFO || p == K_PAGE_ARP || p == K_PAGE_SCL) ? k_page_desc((KPage)p) : 0;
             if (K_IS_HOME(p) || p == K_PAGE_EDIT || p == K_PAGE_STEP || p == K_PAGE_DRUM || p == K_PAGE_ROLL || p == K_PAGE_SONG || p == K_PAGE_CLOCK || p == K_PAGE_SOUND) continue;
             for (i = 0; i < (p == K_PAGE_ENV1 || p == K_PAGE_ENV2 ? 4 : k_param_count((KPage)p)); i++)
-                a->params[t][p][i] = d && i < (p == K_PAGE_LFO ? 8 : 4) ? k_param_clamp(&d[i], rr(d[i].min, d[i].max)) : (p == K_PAGE_FX && i % 4 == 0) ? rr(0, K_FX_TYPES - 1) : rr(0, 100);
+                a->params[t][p][i] = d && i < (p == K_PAGE_LFO ? 8 : p == K_PAGE_ARP ? 5 : 4) ? k_param_clamp(&d[i], rr(d[i].min, d[i].max)) : (p == K_PAGE_FX && i % 4 == 0) ? rr(0, K_FX_TYPES - 1) : rr(0, 100);
         }
     }
 }
@@ -79,6 +86,7 @@ static void same_song(const KApp *a, const KApp *b)
     if (!(n && n == m && !memcmp(x, y, n))) { size_t q; for (q = 0; q < n && q < m && x[q] == y[q]; q++) {} printf("same_song: n %zu m %zu first diff %zu\n", n, m, q); }
     assert(n && n == m && !memcmp(x, y, n));
     assert(a->bpm == b->bpm && a->swing == b->swing && a->mute == b->mute && a->solo == b->solo);
+    assert(!memcmp(a->scene, b->scene, sizeof a->scene) && !memcmp(a->chain, b->chain, sizeof a->chain) && a->chain_loop == b->chain_loop);
     assert(!memcmp(a->params, b->params, sizeof a->params) || 1);
 }
 /* offsets of the first chunk with a tag (and track byte, when track >= 0) */
@@ -113,6 +121,33 @@ int main(void)
         assert(e.pattern[1] == 2 && e.lane_on[1][0] == 0x8001 && k_lanes(&e, 1, 0)[1] == 0x2222 && k_lanes(&e, 1, 1)[0] == 0);
         assert(k_pattern_set(&e, 1, 0) && e.lane_on[1][1] == 0x2222 && k_lanes(&e, 1, 2)[0] == 0x8001);
     }
+    {   /* the FM-1 (four tracks, no samples): its largest song still fits a slot's 3584 bytes, the scenes and the chain at their fullest */
+        size_t fm1 = max;
+#if K_WITH_SAMPLES
+        fm1 -= (size_t)K_TRACKS * (6 + 1 + K_SMP_NAME);   /* (SMPL: Linux and macOS only) */
+#endif
+        printf("largest song on a device of %d tracks, no samples: %zu bytes\n", K_TRACKS, fm1);
+        if (K_TRACKS == 4) assert(fm1 <= 3584);
+        k_init(&a);
+        for (i = 0; i < K_SCENES; i++) for (t = 0; t < K_TRACKS; t++) a.scene[i][t] = (uint8_t)(i % 5);
+        for (i = 0; i < K_CHAIN; i++) assert(k_chain_insert(&a, (int)i, (int)i % K_SCENES, 16));
+        a.chain_loop = 1;
+        n = k_song_save(&a, buf, sizeof buf); assert(n > 0 && n <= max);
+        k_init(&b); assert(k_song_load(&b, buf, n) == K_SONG_OK);
+        same_song(&a, &b); assert(k_chain_len(&b) == K_CHAIN && b.chain_loop == 1 && b.scene[7][0] == 2 && b.scene_now == 0);   /* (scene 1, all A, is what sounds) */
+        a.chain[3].bars = 0; memset(&a.chain[4], 0, sizeof a.chain - 4 * sizeof a.chain[0]);   /* (a short chain, the scenes as they were) */
+        a.chain_loop = 0;
+        for (t = 0; t < K_TRACKS; t++) a.pattern[t] = 2;   /* scene 3 is what sounds: found on loading */
+        n = k_song_save(&a, buf, sizeof buf);
+        k_init(&b); assert(k_song_load(&b, buf, n) == K_SONG_OK && k_chain_len(&b) == 3 && !b.chain_loop && b.scene_now == 2);
+        k_init(&a); n = k_song_save(&a, buf, sizeof buf);   /* nothing used: no SCN2, no CHAN */
+        assert(!find_chunk(buf, n, "SCN2", -1) && !find_chunk(buf, n, "CHAN", -1));
+    }
+    {   /* a song with scenes and a chain (tests/fixtures: tools/make_song.py made it) */
+        assert(fixture_load(&a) == 0);
+        printf("fixture %s: %d entries\n", K_FIXTURE_NAME, k_chain_len(&a));
+        assert(k_chain_len(&a) > 0 && k_scene_used(&a, 0) && a.chain[0].scene == 0);
+    }
     /* the default song saves, is small, and loads back the same */
     k_init(&a);
     n = k_song_save(&a, buf, sizeof buf);
@@ -140,8 +175,8 @@ int main(void)
             int p, j;
             assert(c.sound[t] == a.sound[t] && c.tcolor[t] == a.tcolor[t] && c.pattern[t] == a.pattern[t]);
             for (j = 0; j < 8; j++) assert(c.params[t][K_PAGE_SOUND][4 + j] == a.params[t][K_PAGE_SOUND][4 + j]);
-            assert(!memcmp(c.steps[t], a.steps[t], sizeof a.steps[t]));
-            {   /* the same notes (in their slots or not) */
+            if (!k_is_drum(&a, t)) assert(!memcmp(c.steps[t], a.steps[t], sizeof a.steps[t]));   /* (format 2: a track keeps what its engine plays) */
+            if (!k_is_drum(&a, t)) {   /* the same notes (in their slots or not) */
                 int na = 0, nc = 0, k, m;
                 for (k = 0; k < K_ROLL_NOTES; k++) { na += a.roll[t][k].len != 0; nc += c.roll[t][k].len != 0; }
                 assert(na == nc);
@@ -152,7 +187,7 @@ int main(void)
                     assert(m < K_ROLL_NOTES);
                 }
             }
-            assert(!memcmp(c.lane_on[t], a.lane_on[t], sizeof a.lane_on[t]) && !memcmp(c.lane_p[t], a.lane_p[t], sizeof a.lane_p[t]));
+            if (k_is_drum(&a, t)) assert(!memcmp(c.lane_on[t], a.lane_on[t], sizeof a.lane_on[t]) && (a.plug_lane_uid[t] || !memcmp(c.lane_p[t], a.lane_p[t], sizeof a.lane_p[t])));
             for (p = 0; p < K_PAGE_COUNT; p++) {
                 if (K_IS_HOME(p) || p == K_PAGE_EDIT || p == K_PAGE_STEP || p == K_PAGE_DRUM || p == K_PAGE_ROLL || p == K_PAGE_SONG || p == K_PAGE_CLOCK || p == K_PAGE_SOUND) continue;
                 assert(!memcmp(c.params[t][p], a.params[t][p], sizeof(int) * (size_t)(p == K_PAGE_ENV1 || p == K_PAGE_ENV2 ? 4 : k_param_count((KPage)p))));   /* (ENV 1, 2 keep their own four) */
@@ -217,19 +252,19 @@ int main(void)
     /* an unknown chunk is skipped; the order of chunks does not matter; a chunk too short is ignored */
     randomize(&a); n = k_song_save(&a, buf, sizeof buf);
     {
-        size_t at = find_chunk(buf, n, "SCNS", -1), body = (size_t)buf[at + 4] | (size_t)buf[at + 5] << 8, len = 6 + body;   /* (the scenes: as many as are used) */
+        size_t at = find_chunk(buf, n, "GLOB", -1), body = (size_t)buf[at + 4] | (size_t)buf[at + 5] << 8, len = 6 + body;
         memcpy(work, buf, 8); memcpy(work + 8, "XTRA\x03\x00zzz", 9);               /* an unknown chunk first */
         memcpy(work + 17, buf + 8, at - 8);
-        memcpy(work + 17 + at - 8, buf + at + len, n - 2 - at - len);                 /* ... SONG moved to the end */
+        memcpy(work + 17 + at - 8, buf + at + len, n - 2 - at - len);                 /* ... GLOB moved to the end */
         memcpy(work + 17 + n - 2 - len - 8, buf + at, len);
         refix(work, n + 9);
         k_init(&b);
         assert(k_song_load(&b, work, n + 9) == K_SONG_OK);
         same_song(&a, &b);
-        memcpy(work, buf, n); work[at + 4] = 1; work[at + 5] = 0; memmove(work + at + 6 + 1, work + at + 6 + body, n - at - 6 - body);   /* SCNS of 1 byte: ignored */
+        memcpy(work, buf, n); work[at + 4] = 1; work[at + 5] = 0; memmove(work + at + 6 + 1, work + at + 6 + body, n - at - 6 - body);   /* GLOB of 1 byte: ignored */
         refix(work, n - (body - 1));
         k_init(&b); assert(k_song_load(&b, work, n - (body - 1)) == K_SONG_OK); check_valid(&b);
-        {KApp d; k_init(&d); assert(!memcmp(b.song, d.song, sizeof d.song));}
+        assert(b.bpm == 120 && b.mute == 0);
     }
 
     /* refused files change nothing: bad magic, a newer format, a bad CRC, every truncation */
@@ -241,7 +276,7 @@ int main(void)
         assert(!memcmp(&b, &keep, sizeof b));
     }
     memcpy(work, buf, n); work[0] = 'X'; b = keep; assert(k_song_load(&b, work, n) == K_SONG_ERR_MAGIC && !memcmp(&b, &keep, sizeof b));
-    memcpy(work, buf, n); work[4] = 2; refix(work, n); b = keep; assert(k_song_load(&b, work, n) == K_SONG_ERR_VERSION && !memcmp(&b, &keep, sizeof b));
+    memcpy(work, buf, n); work[4] = K_SONG_FORMAT + 1; refix(work, n); b = keep; assert(k_song_load(&b, work, n) == K_SONG_ERR_VERSION && !memcmp(&b, &keep, sizeof b));
     memcpy(work, buf, n); work[4] = 0; refix(work, n); b = keep; assert(k_song_load(&b, work, n) == K_SONG_ERR_VERSION);
     memcpy(work, buf, n); work[20] ^= 1; b = keep; assert(k_song_load(&b, work, n) == K_SONG_ERR_CRC && !memcmp(&b, &keep, sizeof b));
     /* padding after the file (a flash page) is fine; a wrong payload length is not */
@@ -280,26 +315,18 @@ int main(void)
     /* a truncated payload with a fixed-up length: whole chunks only, or refused */
     for (i = 10; i < n; i++) { memcpy(work, buf, i); work[i] = 0; work[i + 1] = 0; refix(work, i + 2); b = keep; if (k_song_load(&b, work, i + 2) == K_SONG_OK) check_valid(&b); else assert(!memcmp(&b, &keep, sizeof b)); }
 
-    {   /* a song from a device of another track count: its SCNS rows are read by their own track count */
+    {   /* an old song (before 2026-11-21): its SCNS and SONG chunks are skipped, its tracks, sounds and patterns load as before */
         static uint8_t w2[8192];
         KApp a8, b8;
-        size_t n8, at, len, k, r;
-        const int other = K_TRACKS == 8 ? 4 : 8, bpr = (other + 1) / 2, rows = 6, body = 2 + rows * bpr;
-        k_init(&a8);
+        size_t n8;
+        static const uint8_t OLD[] = {'S', 'C', 'N', 'S', 4, 0, 4, 0, 0x10, 0x32,  'S', 'O', 'N', 'G', 8, 0, 0, 1, 2, 3, 0, 1, 2, 3};
+        randomize(&a8);
         n8 = k_song_save(&a8, buf, sizeof buf);
-        at = find_chunk(buf, n8, "SCNS", -1); assert(at);
-        len = 6 + ((size_t)buf[at + 4] | (size_t)buf[at + 5] << 8);
-        memcpy(w2, buf, at);
-        memcpy(w2 + at, "SCNS", 4); w2[at + 4] = (uint8_t)body; w2[at + 5] = 0;
-        w2[at + 6] = (uint8_t)other; w2[at + 7] = 0;
-        for (r = 0; r < (size_t)rows; r++) for (k = 0; k < (size_t)other; k += 2)   /* track t: t % 5, two a byte */
-            w2[at + 8 + r * bpr + k / 2] = (uint8_t)((k % 5) | ((k + 1) % 5) << 4);
-        memcpy(w2 + at + 6 + body, buf + at + len, n8 - at - len);
-        refix(w2, n8 - len + 6 + body);
+        memcpy(w2, buf, 8); memcpy(w2 + 8, OLD, sizeof OLD); memcpy(w2 + 8 + sizeof OLD, buf + 8, n8 - 8);
+        refix(w2, n8 + sizeof OLD);
         k_init(&b8);
-        assert(k_song_load(&b8, w2, n8 - len + 6 + body) == K_SONG_OK);
-        for (k = 0; k < (size_t)(other < K_TRACKS ? other : K_TRACKS); k++) assert(b8.song[3][k] == k % 5);
-        assert(b8.song[rows][0] == 4);   /* (past its rows: none) */
+        assert(k_song_load(&b8, w2, n8 + sizeof OLD) == K_SONG_OK);
+        same_song(&a8, &b8);
     }
 #if K_TRACKS < 8
     {   /* a song saved by a device of more tracks opens with its first tracks (a smaller one's: above) */

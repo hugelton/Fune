@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"   # (ORDER is empty: no engine table is read from a file now)
 ORDER = []             # engines read from an eng_<x>.c table (none: each is declared here)
-UIDS = {"ANALOG": "KANL", "LOFI": "KLOF", "PHASE": "KPHS", "TRIO": "KTRI", "ORGAN": "KOGN", "ENSEMBLE": "KENS", "VECTOR": "KVEC", "FM2": "KFM2", "DRUM": "DRUM"}   # the engines' ids
+UIDS = {"ANALOG": "KANL", "LOFI": "KLOF", "PHASE": "KPHS", "TRIO": "KTRI", "ORGAN": "KOGN", "FM2": "KFM2", "FORMANT": "KFMT", "DRUM": "DRUM"}   # the engines' ids
 # An engine names its macros, four of its eight parameters by label, in `.macro = {"A", "B", "C", "D"}` (what HOME's first row
 # of cards turns for the track in hand). This table declares it.
 MACROS = {"ANALOG": ["CUT", "RES", "DTN", "DRV"], "LOFI": ["CRSH", "DUTY", "VIB", "TONE"], "NOISE": ["COLR", "FREQ", "RES", "DENS"],
@@ -92,7 +92,8 @@ def P(label, fmt, lo, hi, de, names=None, nmref=None, unit=None):
 # Kreisel's own ANALOG, first in the table: two oscillators each with its wave, OSC 2's
 # pitch (semitones), the detune and the levels, noise, sync, the filter. Twelve parameters, in the order SYNTH turns them
 # SOUND (K1 on, page2 12): PITCH GLIDE DTN SYNC | WAVE1 LVL1 WAVE2 LVL2 | SUB SUBP NOIS COLOR, then EDIT (VCF, VCA)
-# CUT RES DRV KTR | TYPE ENV LEVEL VEL; ENV is the host's ENV 1 -> filter amount (KF_LINK_FENV), not the engine's.
+# CUT RES DRV KTR | TYPE ENV LEVEL VEL; ENV is the host's ENV 1 -> filter amount (KF_LINK_FENV), not the engine's. KTR: the share of
+# the key's pitch the cutoff follows (100 % at 127, an octave an octave; the default 27, 21 %, is what 64 was before 2026-11-26).
 # (2026-11-06: no PW any more; the pulse widths are waves: P12 P25 P37, SQR the 50 %.)
 # Its DSP: src/eng_kanalog.c
 AN_WAVES = ["SAW", "SQR", "TRI", "SIN", "P12", "P25", "P37"]   # (0 .. 3 as before; 4 was PWM)
@@ -104,7 +105,7 @@ OWN_FIRST = [dict(name="ANALOG", pages=("PITCH", "OSC", "SUB"), drum=False, macr
                         P("WAVE2", 8, 0, 6, 0, AN_WAVES, "N_WAVE"), P("LVL2", 1, 0, 127, 90),
                         P("SUB", 1, 0, 127, 0), P("SUBP", 8, 0, 2, 1, ["-2", "-1", "+1"], "N_SUBP"), P("NOIS", 1, 0, 127, 0),
                         P("COLOR", 1, 0, 127, 0),
-                        P("CUT", 5, 0, 127, 90), P("RES", 1, 0, 127, 30), P("DRV", 1, 0, 127, 0), P("KTR", 1, 0, 127, 64),
+                        P("CUT", 5, 0, 127, 90), P("RES", 1, 0, 127, 30), P("DRV", 1, 0, 127, 0), P("KTR", 1, 0, 127, 27),
                         P("TYPE", 8, 0, 2, 0, ["LP", "BP", "HP"], "N_FTYPE"), P("ENV", 15, 0, 100, 50),
                         P("LEVEL", 1, 0, 127, 127), P("VEL", 1, 0, 127, 64)]),
               # Kreisel's LOFI (src/eng_klofi.c): a console's voice, NOISE folded in. SOUND: PULSE, MOTION, NOISE; EDIT the rest.
@@ -134,11 +135,12 @@ OWN_FIRST = [dict(name="ANALOG", pages=("PITCH", "OSC", "SUB"), drum=False, macr
               # PHASE (2026-11-06): a row a line, in the classic phase-distortion order: its wave, then how far each of the three
               # envelopes (DCO pitch, DCW wave, DCA level) take it. SOUND: PITCH GLIDE DTN LINE | WAVE1 DCO1 DCW1 DCA1 |
               # WAVE2 DCO2 DCW2 DCA2; EDIT: SUB FOLD NOIS DRV | KTR LEVEL VEL. The envelopes: one page, DCO DCW DCA.
+              # DCW1 27, DCW2 19 (2026-11-26): the bends 80 and 60 made at the DCW envelope's default sustain (50), on DCW's new exponential curve (eng_kphase.c kphase_bend)
               dict(name="PHASE", pages=("PITCH", "LINE 1", "LINE 2"), drum=False, macro=["DCW1", "DCW2", "DTN", "FOLD"], lanes=None, page2=12,
                    edit=[P("PITCH", 7, -24, 24, 0), P("GLIDE", 3, 0, 127, 0), P("DTN", 0, 0, 50, 6, unit="ct"),
                          P("LINE", 8, 0, 1, 0, ["MIX", "RING"], "N_PDL"),
-                         P("WAVE1", 8, 0, 7, 0, PD_WAVES, "N_PDW"), P("DCO1", 7, -24, 24, 0), P("DCW1", 1, 0, 127, 80), P("DCA1", 1, 0, 127, 127),
-                         P("WAVE2", 8, 0, 7, 1, PD_WAVES, "N_PDW"), P("DCO2", 7, -24, 24, 0), P("DCW2", 1, 0, 127, 60), P("DCA2", 1, 0, 127, 80),
+                         P("WAVE1", 8, 0, 7, 0, PD_WAVES, "N_PDW"), P("DCO1", 7, -24, 24, 0), P("DCW1", 1, 0, 127, 27), P("DCA1", 1, 0, 127, 127),
+                         P("WAVE2", 8, 0, 7, 1, PD_WAVES, "N_PDW"), P("DCO2", 7, -24, 24, 0), P("DCW2", 1, 0, 127, 19), P("DCA2", 1, 0, 127, 80),
                          P("SUB", 1, 0, 127, 0), P("FOLD", 1, 0, 127, 0), P("NOIS", 1, 0, 127, 0), P("DRV", 1, 0, 127, 0),
                          P("KTR", 1, 0, 127, 32), P("LEVEL", 1, 0, 127, 127), P("VEL", 1, 0, 127, 64)]),
               # Kreisel's TRIO (src/eng_ktrio.c): three oscillators, chip style. SOUND: W1 W2 W3 | INT2 INT3 DTN PW | LVL1 LVL2 LVL3
@@ -151,37 +153,11 @@ OWN_FIRST = [dict(name="ANALOG", pages=("PITCH", "OSC", "SUB"), drum=False, macr
                          P("PW", 1, 0, 127, 64),
                          P("LVL1", 1, 0, 127, 127), P("LVL2", 1, 0, 127, 90), P("LVL3", 1, 0, 127, 50),
                          P("MODE", 8, 0, 3, 0, ["LP", "BP", "HP", "NOTCH"], "N_TMODE"), P("CUT", 5, 0, 127, 80), P("RES", 1, 0, 127, 40),
-                         P("KTR", 1, 0, 127, 64), P("DRV", 1, 0, 127, 0), P("ENV", 15, 0, 100, 50), P("LEVEL", 1, 0, 127, 127), P("VEL", 1, 0, 127, 64)])]
+                         P("KTR", 1, 0, 127, 27), P("DRV", 1, 0, 127, 0), P("ENV", 15, 0, 100, 50), P("LEVEL", 1, 0, 127, 127), P("VEL", 1, 0, 127, 64)])]
 
-# Divide-down strings: five registrations, shared three-tap ensemble, and a tone section.
-# Sound parameters 0..10, EDIT parameters 11..15 (ENV links to ENV 1 -> FLT).
-OWN_FIRST.append(dict(name="ENSEMBLE", pages=("", "STRINGS", "ENSEMBLE"), drum=False,
-                      macro=["VLN", "TONE", "ENS", "DEP"], lanes=None, page2=11,
-                      edit=[P("BASS", 1, 0, 127, 38), P("CELLO", 1, 0, 127, 70),
-                            P("VIOLA", 1, 0, 127, 95), P("VLN", 1, 0, 127, 80),
-                            P("BRASS", 1, 0, 127, 0), P("TONE", 5, 0, 127, 90),
-                            P("ENS", 1, 0, 127, 100), P("RATE", 1, 0, 127, 48),
-                            P("DEP", 1, 0, 127, 75), P("DTN", 0, 0, 50, 5, unit="ct"),
-                            P("LEVEL", 1, 0, 127, 100),
-                            P("HPF", 1, 0, 127, 5), P("DRV", 1, 0, 127, 0),
-                            P("NOIS", 1, 0, 127, 0), P("ENV", 15, 0, 100, 50),
-                            P("VEL", 1, 0, 127, 0)]))
-WITH_ENSEMBLE = False   # ENSEMBLE is out of the MVP (2026-11-07, 0.0.1 Beta); True builds it in (with src/kreisel_engine.h K_WITH_ENSEMBLE 1)
-OWN_FIRST = [next(o for o in OWN_FIRST if o["name"] == n) for n in ("ANALOG", "PHASE", "TRIO", "LOFI", "ORGAN") + (("ENSEMBLE",) if WITH_ENSEMBLE else ())]   # the order SOUND steps them (the owner's)
+OWN_FIRST = [next(o for o in OWN_FIRST if o["name"] == n) for n in ("ANALOG", "PHASE", "TRIO", "LOFI", "ORGAN")]   # the order SOUND steps them (the owner's)
 
-# New lightweight 2D vector wavetable synth: the first six parameters on
-# SOUND, four corner-wave selectors on EDIT. Insert before DRUM to preserve its
-# last-index property and all older engine IDs.
-WITH_VECTOR = False   # VECTOR is not in the MVP (2026-11-06); True builds it in (with src/kreisel_engine.h K_WITH_VECTOR 1)
-if WITH_VECTOR: OWN_FIRST.append(dict(name="VECTOR", pages=("", "MORPH", "WAVES"), drum=False,
-                      macro=["X", "Y", "MOVE", "SPRD"], lanes=None, page2=6,
-                      edit=[P("X", 1, 0, 127, 64), P("Y", 1, 0, 127, 64),
-                            P("MOVE", 1, 0, 127, 0), P("SPRD", 1, 0, 127, 22),
-                            P("RATE", 1, 0, 127, 32), P("LEVEL", 1, 0, 127, 103),
-                            P("A", 8, 0, 7, 0, ["SINE", "SAW", "PULSE", "TRI", "VOX", "GLASS", "STRING", "BELL"], "N_VWT"),
-                            P("B", 8, 0, 7, 1, ["SINE", "SAW", "PULSE", "TRI", "VOX", "GLASS", "STRING", "BELL"], "N_VWT"),
-                            P("C", 8, 0, 7, 4, ["SINE", "SAW", "PULSE", "TRI", "VOX", "GLASS", "STRING", "BELL"], "N_VWT"),
-                            P("D", 8, 0, 7, 5, ["SINE", "SAW", "PULSE", "TRI", "VOX", "GLASS", "STRING", "BELL"], "N_VWT")]))
+# (ENSEMBLE and VECTOR: outside plugins since 2026-11-22, extern/fune-plugins/ensemble and extern/fune-plugins/vector, their tables in their own files)
 
 
 DRUM_PIECES = ["T8 BD", "T9 BD", "K5 BD", "T8 SD", "T9 SD", "K7 SD", "T8 TOM", "T9 TOM", "K7 TOM", "T8 CNG", "T8 RS", "T9 RS", "K5 RS",
@@ -217,12 +193,24 @@ OWN_FIRST.append(dict(name="FM2", pages=("PITCH", "INDEX", "OUTPUT"), drum=False
                        P("GLIDE", 3, 0, 127, 0),
                        P("INDEX", 1, 0, 127, 50), P("ENV", 1, 0, 127, 80), P("FEED", 1, 0, 127, 0), P("KTR", 1, 0, 127, 0),
                        P("MIX", 1, 0, 127, 0), P("DRIVE", 1, 0, 127, 0), P("LEVEL", 1, 0, 127, 120), P("VEL", 1, 0, 127, 64)]))
+# FORMANT (src/eng_kformant.c): a sung vowel, three formant filters. Built in on every device (2026-11-21), after FM2 and before DRUM; a
+# song knows it by its id KFMT, as it did when it was the desktop's plugin. SOUND: VOWL SHFT RES BRTH | TONE VIB VRAT LEVEL; EDIT: VOW2 MOVE VEL FADE
+# (src/k_formant.h). It reads the host's SHAPE but not its FLT (K_NOMOD_FILTER), has no ENV 1 page (K_NO_AMP_PAGE: FADE, its last value, sets
+# the attack and the release of a fixed envelope) and has its own LFO targets (K_LFO_OWN).
+OWN_FIRST.append(dict(name="FORMANT", pages=("VOICE", "THROAT", ""), drum=False, macro=["VOWL", "SHFT", "BRTH", "MOVE"], lanes=None, page2=8,
+                 edit=[P("VOWL", 0, 0, 127, 0), P("SHFT", 0, -12, 12, 0, unit="st"), P("RES", 1, 0, 127, 64), P("BRTH", 1, 0, 127, 12),
+                       P("TONE", 1, 0, 127, 80), P("VIB", 1, 0, 127, 24), P("VRAT", 1, 0, 127, 64), P("LEVEL", 1, 0, 127, 110),
+                       P("VOW2", 0, 0, 127, 64), P("MOVE", 1, 0, 127, 0), P("VEL", 1, 0, 127, 64),
+                       P("FADE", 1, 0, 127, 13)]))   # (the voice's own envelope: attack and release together; no ENV 1 page, K_NO_AMP_PAGE)
 OWN_LAST = []
 
 # What each engine's DSP leaves of the host's modulation (K_NOMOD_FILTER 1, K_NOMOD_SHAPE 2: ENV 1's and the LFO's FLT, SHP are shown
 # dim), and whether it starts with a gate envelope (an organ). Read from its DSP: ANALOG and TRIO read the cutoff and the shape,
 # PHASE the cutoff (as its DCW), LOFI and ORGAN neither.
-NOMOD = {"LOFI": (3, 0), "ORGAN": (3, 1), "PHASE": (2, 0), "VECTOR": (3, 0), "FM2": (2, 0)}   # (DRUM reads the LFO's FLT and SHP as its lanes' TONE and DCAY)
+# K13: an engine's tile picture on TRACKS (src/engine_tiles.c, drawn through KDraw); none: the notes
+TILES = {"ANALOG": "k_tile_retro", "PHASE": "k_tile_phase", "TRIO": "k_tile_trio", "LOFI": "k_tile_lofi", "ORGAN": "k_tile_organ",
+         "FM2": "k_tile_fm2", "FORMANT": "k_tile_formant"}
+NOMOD = {"LOFI": (3, 0), "ORGAN": (3, 1), "PHASE": (2, 0), "FM2": (2, 0), "FORMANT": (1 | 4 | 8, 0)}   # (DRUM reads the LFO's FLT and SHP as its lanes' TONE and DCAY)
 
 
 # the names shown, by id (src/kreisel_engine_names.h: one place for the C and these tables); an engine's key here stays its old name
@@ -238,10 +226,7 @@ def c(s):
 def main():
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "src" / "engines_data.c"
     lines = ["/* generated by tools/gen_engines.py: the engines' parameter tables. Do not edit. */",
-             '#include "kreisel_engine.h"', "#if K_WITH_VECTOR != %d" % (1 if WITH_VECTOR else 0),
-             '#error "K_WITH_VECTOR and tools/gen_engines.py WITH_VECTOR disagree: run the generator again"', "#endif",
-             "#if K_WITH_ENSEMBLE != %d" % (1 if WITH_ENSEMBLE else 0),
-             '#error "K_WITH_ENSEMBLE and tools/gen_engines.py WITH_ENSEMBLE disagree: run the generator again"', "#endif", ""]
+             '#include "kreisel_engine.h"', '#include "k_tiles.h"', ""]
     engines, used = [], {}
     for e in ORDER:
         text = (SRC / ("eng_%s.c" % e)).read_text()
@@ -272,7 +257,7 @@ def main():
             lines.append("        {%s, %d, %d, %d, %d, %s, %s}," % (c(d["label"]), d["fmt"], d["min"], d["max"], d["default"],
                                                                  d.get("sym") or "0", c(d["unit"]) if d["unit"] else "0"))
         nomod, gate = NOMOD.get(name, (0, 0))
-        lines.append("    }, %d, {%s}, {%s}, %d, %d, %d, %d}," % (drum, ", ".join(c(l) for l in lanes) if lanes else "0", ", ".join(str(i) for i in macro), len(descs), page2, nomod, gate))
+        lines.append("    }, %d, {%s}, {%s}, %d, %d, %d, %d, %s}," % (drum, ", ".join(c(l) for l in lanes) if lanes else "0", ", ".join(str(i) for i in macro), len(descs), page2, nomod, gate, TILES.get(name, "0")))
     lines.append("};")
     out.write_text("\n".join(lines) + "\n")
     print("engines:", len(engines), "->", out)

@@ -333,11 +333,12 @@ int main(void)
             en[c] = sum;
         }
         printf("chord: one note %.3f, three %.3f\n", en[0], en[1]);
-        assert(en[0] > 1e-3 && en[1] > en[0] * 1.8);
+        assert(en[0] > 1e-3 && en[1] > en[0] * 1.6);   /* (three notes reach the limiter: 1.95x with its fast follower alone,
+                                                        * 1.79x with the slow one since 2026-11-26) */
     }
 
-    /* a song (PLAY on SONG): a bar a scene, the patterns its cells say (4: silent), followed on the screen, stopped after the last */
-    {
+    /* scenes and the chain */
+    {   /* the chain (PLAY on SONG): each entry its bars, the scene's patterns (a rest: silent), followed on the screen, stopped at its end */
         KApp g;
         float buf[2 * 4410];
         int i, t, saw_b = 0;
@@ -345,22 +346,195 @@ int main(void)
         for(t = 0; t < K_TRACKS; t++) { k_roll_fill(&g, t, 0, 0, 60); g.sound[t] = k_engine_find(K_UID('K', 'A', 'N', 'L')); }
         k_roll_fill(&g, 0, 0, 0x0001, 60);   /* pattern A: a note on step 1 */
         k_roll_fill(&g, 0, 1, 0x0101, 72);   /* pattern B: two */
-        memset(g.song, 4, sizeof g.song);     /* every cell silent but: */
-        g.song[0][0] = 0; g.song[1][0] = 1;   /* scene 1 pattern A, scene 2 pattern B: two bars */
+        k_roll_fill(&g, 1, 0, 0x1111, 48);   /* track 2: rests in both scenes */
+        for(t = 0; t < K_TRACKS; t++) { g.scene[0][t] = K_SCENE_REST; g.scene[1][t] = K_SCENE_REST; }
+        g.scene[0][0] = 0; g.scene[1][0] = 1;   /* scene 1 pattern A, scene 2 pattern B */
+        assert(k_chain_insert(&g, 0, 0, 1) && k_chain_insert(&g, 1, 1, 2) && k_chain_len(&g) == 2);   /* a bar of scene 1, two of scene 2 */
         g.bpm = 120; k_open_page(&g, K_PAGE_SONG);
         k_dispatch(&g, (KAction){K_ACT_PLAY, 0, 0, 1000});
-        assert(g.playing && g.song_play && g.song_scene == 0);
+        assert(g.playing && g.chain_play && g.chain_pos == 0);
         k_audio_init(&a, 44100);
-        for(i = 0; i < 60 && g.playing; i++) {   /* 0.1 s a block: two bars at 120 are 4 s */
+        for(i = 0; i < 80 && g.playing; i++) {   /* 0.1 s a block: three bars at 120 are 6 s */
             k_audio_sync(&a, &g);
             k_audio_render(&a, buf, 4410);
             k_audio_song_follow(&a, &g);
-            if(g.song_scene == 1 && g.pattern[0] == 1) saw_b = 1;
+            if(g.chain_pos == 1 && g.pattern[0] == 1 && g.scene_now == 1) saw_b = 1;
         }
-        printf("song: two scenes, stopped after %.1f s, triggers %llu\n", i * 0.1, (unsigned long long)a.triggers[0]);
-        assert(saw_b && !g.playing && !g.song_play && i >= 39 && i <= 42 && a.triggers[0] == 3);   /* A's one note, B's two */
-        k_open_page(&g, K_PAGE_HOME); k_dispatch(&g, (KAction){K_ACT_PLAY, 0, 0, 9000});   /* elsewhere: the pattern loops, no song */
-        assert(g.playing && !g.song_play);
+        printf("chain: two entries (1 + 2 bars), stopped after %.1f s, triggers %llu\n", i * 0.1, (unsigned long long)a.triggers[0]);
+        assert(saw_b && !g.playing && !g.chain_play && i >= 59 && i <= 62 && a.triggers[0] == 5 && a.triggers[1] == 0);   /* A's one, B's two twice; track 2 rests */
+        assert(g.mute == 0 && (g.rest & 2));   /* (a rest is not a mute) */
+        g.chain_loop = 1;   /* End: Loop: on past its end, from its first entry */
+        k_dispatch(&g, (KAction){K_ACT_PLAY, 0, 0, 9000});
+        k_audio_init(&a, 44100);
+        for(i = 0; i < 70; i++) { k_audio_sync(&a, &g); k_audio_render(&a, buf, 4410); k_audio_song_follow(&a, &g); }
+        assert(g.playing && g.chain_play && g.chain_pos == 0 && g.scene_now == 0);
+        k_open_page(&g, K_PAGE_HOME); k_dispatch(&g, (KAction){K_ACT_PLAY, 0, 0, 20000}); k_dispatch(&g, (KAction){K_ACT_PLAY, 0, 0, 20100});   /* elsewhere: no chain */
+        assert(g.playing && !g.chain_play);
+    }
+    {   /* a scene launched while playing: every track at the same bar; again while it waits: let go; stopped: at once; an empty one keeps what sounds */
+        KApp g;
+        float buf[2 * 4410];
+        int i, t, at = -1;
+        uint64_t before[K_TRACKS];
+        k_init(&g);
+        for(t = 0; t < K_TRACKS; t++) {
+            g.sound[t] = k_engine_find(K_UID('K', 'A', 'N', 'L'));
+            k_roll_fill(&g, t, 0, 0x0001, 60); k_roll_fill(&g, t, 1, 0x0101, 64);
+        }
+        k_roll_fill(&g, 0, 2, 0x1111, 67);
+        assert(!k_scene_used(&g, 0) && k_scene_launch(&g, 0, 100) && k_scene_used(&g, 0));   /* empty: the combination now (A everywhere) kept */
+        for(t = 0; t < K_TRACKS; t++) assert(g.scene[0][t] == 0);
+        assert(g.scene_now == 0 && g.balloon.kind == K_BALLOON_SCENE);
+        for(t = 0; t < K_TRACKS; t++) g.scene[1][t] = 1;   /* scene 2: B everywhere */
+        k_dispatch(&g, (KAction){K_ACT_SCENE, 1, 0, 200});   /* stopped: at once */
+        for(t = 0; t < K_TRACKS; t++) assert(g.pattern[t] == 1);
+        assert(g.scene_now == 1 && g.scene_next < 0);
+        k_dispatch(&g, (KAction){K_ACT_SCENE, 0, 0, 300});
+        g.bpm = 120; k_open_page(&g, K_PAGE_MIXER);
+        k_dispatch(&g, (KAction){K_ACT_PLAY, 0, 0, 1000});
+        k_audio_init(&a, 44100);
+        for(i = 0; i < 40; i++) {
+            if(i == 3) { k_dispatch(&g, (KAction){K_ACT_SCENE, 1, 0, 1300}); assert(g.scene_next == 1 && g.pattern[0] == 0); }
+            if(i == 4) { k_dispatch(&g, (KAction){K_ACT_SCENE, 1, 0, 1400}); assert(g.scene_next < 0); }   /* again: let go */
+            if(i == 5) k_dispatch(&g, (KAction){K_ACT_SCENE, 1, 0, 1500});
+            if(i == 6) k_tick(&g, 1600), assert(g.balloon.kind == K_BALLOON_SCENE);   /* (it stays up while it waits) */
+            if(i == 19) for(t = 0; t < K_TRACKS; t++) before[t] = a.triggers[t];
+            k_audio_sync(&a, &g);
+            k_audio_render(&a, buf, 4410);
+            k_audio_song_follow(&a, &g);
+            if(at < 0 && g.pattern[0] == 1) { at = i; for(t = 0; t < K_TRACKS; t++) assert(g.pattern[t] == 1); }   /* every track together */
+        }
+        printf("scene launch: taken in block %d\n", at);
+        assert(at >= 19 && at <= 21 && g.scene_now == 1 && g.scene_next < 0);
+        for(t = 0; t < K_TRACKS; t++) assert(a.triggers[t] - before[t] == 2);   /* bar 2: B's two notes on every track, none of A's */
+    }
+    {   /* a rest: silent, not muted; the track's pattern changed by hand lifts it (at the bar), the scene no longer the one sounding */
+        KApp g;
+        float buf[2 * 4410];
+        int i, t;
+        k_init(&g);
+        for(t = 0; t < K_TRACKS; t++) { g.sound[t] = k_engine_find(K_UID('K', 'A', 'N', 'L')); k_roll_fill(&g, t, 0, 0x0001, 60); k_roll_fill(&g, t, 1, 0x0001, 62); }
+        for(t = 0; t < K_TRACKS; t++) g.scene[2][t] = 0;
+        g.scene[2][1] = K_SCENE_REST;
+        k_scene_launch(&g, 2, 100);
+        assert(g.rest == 2 && g.mute == 0 && g.scene_now == 2);
+        g.bpm = 120; g.track = 1; k_open_page(&g, K_PAGE_STEP);
+        k_dispatch(&g, (KAction){K_ACT_PLAY, 0, 0, 1000});
+        k_audio_init(&a, 44100);
+        for(i = 0; i < 40; i++) {
+            if(i == 10) { k_dispatch(&g, (KAction){K_ACT_TYPE_DELTA, 1, 0, 2000}); assert(g.pat_next[1] == 2 && (g.rest & 2)); }
+            k_audio_sync(&a, &g);
+            k_audio_render(&a, buf, 4410);
+            k_audio_song_follow(&a, &g);
+            if(i == 15) assert(a.triggers[1] == 0 && a.triggers[0] == 1);   /* bar 1: track 2 silent */
+        }
+        assert(!(g.rest & 2) && g.pattern[1] == 1 && g.scene_now < 0 && a.triggers[1] == 1 && g.mute == 0);
+        k_dispatch(&g, (KAction){K_ACT_PLAY, 0, 0, 9000});
+        g.scene[3][0] = K_SCENE_REST; for(t = 1; t < K_TRACKS; t++) g.scene[3][t] = 0;   /* stopped: a hand's change lifts the rest at once */
+        k_scene_launch(&g, 3, 9100); assert(g.rest == 1);
+        g.track = 0; k_dispatch(&g, (KAction){K_ACT_TYPE_DELTA, 1, 0, 9200}); assert(g.rest == 0 && g.pattern[0] == 1 && g.scene_now < 0);
+    }
+    {   /* a scene launched during the chain: the chain left, that scene loops; what sounded since PLAY becomes the chain (Take) */
+        KApp g;
+        float buf[2 * 4410];
+        int i, t;
+        k_init(&g);
+        for(t = 0; t < K_TRACKS; t++) { g.sound[t] = k_engine_find(K_UID('K', 'A', 'N', 'L')); k_roll_fill(&g, t, 0, 0x0001, 60); }
+        for(t = 0; t < K_TRACKS; t++) { g.scene[0][t] = 0; g.scene[1][t] = 1; g.scene[2][t] = 2; }
+        k_chain_insert(&g, 0, 0, 4); k_chain_insert(&g, 1, 1, 4);
+        g.bpm = 120; k_open_page(&g, K_PAGE_SONG);
+        g.focused = 0;
+        k_dispatch(&g, (KAction){K_ACT_PLAY, 0, 0, 1000});
+        k_audio_init(&a, 44100);
+        for(i = 0; i < 140; i++) {   /* 7 bars */
+            if(i == 30) { k_dispatch(&g, (KAction){K_ACT_SCENE, 2, 0, 4000}); assert(!g.chain_play && g.scene_next == 2); }   /* in bar 2 */
+            if(i == 70) k_dispatch(&g, (KAction){K_ACT_SCENE, 1, 0, 8000});   /* in bar 4 */
+            k_audio_sync(&a, &g);
+            k_audio_render(&a, buf, 4410);
+            k_audio_song_follow(&a, &g);
+            if(i == 50) assert(g.scene_now == 2 && g.playing && !g.chain_play);
+        }
+        assert(g.playing && g.scene_now == 1 && g.bars_played == 7);
+        printf("take: %d entries: %dx%d %dx%d %dx%d\n", g.hist_n, g.hist[0].scene + 1, g.hist[0].bars, g.hist[1].scene + 1, g.hist[1].bars, g.hist[2].scene + 1, g.hist[2].bars);
+        assert(g.hist_n == 3 && g.hist[0].scene == 0 && g.hist[0].bars == 2 && g.hist[1].scene == 2 && g.hist[1].bars == 2 && g.hist[2].scene == 1 && g.hist[2].bars == 3);
+        assert(k_seq_tool(&g, K_TOOL_SC_TAKE, 0, 0) && k_chain_len(&g) == 3 && g.chain[1].scene == 2 && g.chain[1].bars == 2 && g.chain[2].bars == 3);
+        assert(k_seq_tool(&g, K_TOOL_UNDO, 0, 0) && k_chain_len(&g) == 2 && g.chain[1].bars == 4);   /* (Undo: the chain as it was) */
+    }
+
+    /* a pattern asked for while playing waits for the bar; stopped it is taken at once; asked back, nothing waits */
+    {
+        KApp g;
+        float buf[2 * 4410];
+        int i, at = -1;
+        k_init(&g);
+        g.sound[0] = k_engine_find(K_UID('K', 'A', 'N', 'L'));
+        k_roll_fill(&g, 0, 0, 0x0001, 60);
+        k_roll_fill(&g, 0, 1, 0x0101, 72);
+        g.bpm = 120; g.track = 0; k_open_page(&g, K_PAGE_STEP);
+        k_dispatch(&g, (KAction){K_ACT_TYPE_DELTA, 1, 0, 500});   /* stopped: at once */
+        assert(g.pattern[0] == 1 && !g.pat_next[0]);
+        k_dispatch(&g, (KAction){K_ACT_TYPE_DELTA, -1, 0, 600});
+        assert(g.pattern[0] == 0);
+        k_dispatch(&g, (KAction){K_ACT_PLAY, 0, 0, 1000});
+        k_audio_init(&a, 44100);
+        for(i = 0; i < 40; i++) {   /* 0.1 s a block: a bar at 120 is 2 s */
+            if(i == 3) { k_dispatch(&g, (KAction){K_ACT_TYPE_DELTA, 1, 0, 1300}); assert(g.pattern[0] == 0 && g.pat_next[0] == 2); }
+            if(i == 5) { k_dispatch(&g, (KAction){K_ACT_TYPE_DELTA, -1, 0, 1500}); assert(!g.pat_next[0]); }   /* asked back: nothing waits */
+            if(i == 7) k_dispatch(&g, (KAction){K_ACT_TYPE_DELTA, 1, 0, 1700});
+            k_audio_sync(&a, &g);
+            k_audio_render(&a, buf, 4410);
+            k_audio_song_follow(&a, &g);
+            if(at < 0 && g.pattern[0] == 1) at = i;
+        }
+        printf("pattern queue: B taken in block %d, triggers %llu\n", at, (unsigned long long)a.triggers[0]);
+        assert(at >= 19 && at <= 21 && !g.pat_next[0] && a.triggers[0] == 3);   /* A's one note in bar 1, B's two in bar 2 */
+        k_dispatch(&g, (KAction){K_ACT_TYPE_DELTA, 1, 0, 5000});
+        assert(g.pat_next[0] == 3);
+        k_dispatch(&g, (KAction){K_ACT_PLAY, 0, 0, 5100});   /* stopped: what waited is taken */
+        assert(g.pattern[0] == 2 && !g.pat_next[0]);
+    }
+
+    /* a drum track's lanes swap at the bar; a wish changed again; the balloon about the track in hand; recording; the tools; a song load */
+    {
+        KApp g;
+        KAudio da;
+        float buf[2 * 4410];
+        int i, at = -1;
+        k_init(&g);
+        g.sound[0] = k_engine_find(K_UID('D', 'R', 'U', 'M'));
+        g.lane_on[0][0] = 0x0001; g.lane_pat[0][1][0] = 0x0003;
+        g.bpm = 120; g.track = 0; k_open_page(&g, K_PAGE_DRUM);
+        k_dispatch(&g, (KAction){K_ACT_PLAY, 0, 0, 1000});
+        k_audio_init(&da, 44100);
+        for(i = 0; i < 3; i++) { k_audio_sync(&da, &g); k_audio_render(&da, buf, 4410); k_audio_song_follow(&da, &g); }   /* (past the first bar's start) */
+        k_dispatch(&g, (KAction){K_ACT_TYPE_DELTA, 1, 0, 1100});   /* a drum track: the lanes stay until the bar */
+        assert(g.pattern[0] == 0 && g.pat_next[0] == 2 && g.lane_on[0][0] == 0x0001);
+        k_dispatch(&g, (KAction){K_ACT_TYPE_DELTA, 1, 0, 1200});   /* again before the bar: from what waits, C */
+        assert(g.pat_next[0] == 3);
+        k_dispatch(&g, (KAction){K_ACT_TYPE_DELTA, -1, 0, 1300});
+        assert(g.pat_next[0] == 2);
+        k_dispatch(&g, (KAction){K_ACT_TRACK_DELTA, 1, 0, 1400});   /* another track in hand: the balloon is about it */
+        k_tick(&g, 1500);
+        assert(g.pat_next[g.track] == 0 && g.pat_next[0] == 2);   /* (its balloon runs out: not kept up) */
+        k_dispatch(&g, (KAction){K_ACT_TRACK_DELTA, -1, 0, 1600});
+        k_tick(&g, 1700);
+        assert(g.balloon.kind == K_BALLOON_PATTERN && g.pat_next[0] == 2);
+        g.recording = 1; k_open_page(&g, K_PAGE_DRUM);   /* recording: it waits all the same */
+        k_dispatch(&g, (KAction){K_ACT_TYPE_DELTA, 1, 0, 1800});
+        assert(g.pat_next[0] == 3 && g.pattern[0] == 0);
+        k_dispatch(&g, (KAction){K_ACT_TYPE_DELTA, -1, 0, 1900});
+        g.recording = 0;
+        for(i = 0; i < 40; i++) {
+            k_audio_sync(&da, &g);
+            k_audio_render(&da, buf, 4410);
+            k_audio_song_follow(&da, &g);
+            if(at < 0 && g.pattern[0] == 1) at = i;
+        }
+        assert(at >= 16 && at <= 18 && !g.pat_next[0] && g.lane_on[0][0] == 0x0003 && g.lane_pat[0][0][0] == 0x0001);
+        k_dispatch(&g, (KAction){K_ACT_TYPE_DELTA, 1, 0, 9000});
+        assert(g.pat_next[0] == 3);
+        k_init(&g);   /* CLEAR / a new song: nothing waits */
+        assert(!g.pat_next[0]);
     }
 
     /* the system's voices: four tracks of three-note chords are twelve; capped at five, five sound */
@@ -405,39 +579,7 @@ int main(void)
         }
     }
 
-    /* ENSEMBLE: chorus is post-polyphonic and must audibly change the sound
-     * while keeping samples finite. Reinitialising restores the same phases. (Only where it is built in.) */
-#if K_WITH_ENSEMBLE
-    {
-        KApp g;
-        float dry[2 * 256], buf[2 * 256];
-        double diff = 0, power = 0;
-        int e = k_engine_find(K_UID('K', 'E', 'N', 'S')), c, j;
-        assert(e >= 0);
-        k_init(&g);
-        g.sound[0] = e;
-        for(j = 0; j < k_engine_at(e)->nparams; j++)
-            g.params[0][K_PAGE_SOUND][4 + j] = k_engine_at(e)->edit[j].def;
-        for(c = 0; c < 2; c++) {
-            g.params[0][K_PAGE_SOUND][4 + 6] = c ? 127 : 0; /* ENS off/on */
-            k_audio_init(&a, 44100);
-            k_audio_sync(&a, &g);
-            k_audio_note(&a, 0, 60, 127, 1);
-            advance(&a, 2048);
-            k_audio_render(&a, buf, 256);
-            for(j = 0; j < 512; j++) {
-                assert(isfinite(buf[j]) && fabsf(buf[j]) <= 1.f);
-                if(c) {
-                    diff += fabs((double)dry[j] - buf[j]);
-                    power += (double)buf[j] * buf[j];
-                } else dry[j] = buf[j];
-            }
-        }
-        assert(diff > 0.01 && power > 1e-5);
-    }
-#else
-    assert(k_engine_find(K_UID('K', 'E', 'N', 'S')) == -1);   /* out of the MVP: not here */
-#endif
+    assert(k_engine_find(K_UID('K', 'E', 'N', 'S')) == -1);   /* (a plugin now: extern/fune-plugins/ensemble, tests/ens_vec_plugin_test.c) */
     /* FM2: nonzero index changes the carrier, and output LEVEL=0 is silent. */
     {
         KApp g;
@@ -561,6 +703,8 @@ int main(void)
             for(tk = 0; tk < 2; ++tk) {
                 g.sound[tk] = k_engine_find(K_UID('D','R','U','M'));
                 g.params[tk][K_PAGE_SOUND][4 + 11] = 127;   /* KDCY: long */
+                g.params[tk][K_PAGE_SOUND][4 + 12] = g.params[tk][K_PAGE_SOUND][4 + 13] = 0;   /* CRSH, HUMN none (k_init leaves 50: CRSH
+                                                                                              * 50's steps are no steal's) */
                 for(lane = 0; lane < K_LANES; ++lane) { g.lane_p[tk][lane][0] = cng; g.lane_p[tk][lane][3] = 127; g.lane_p[tk][lane][4] = 30; }
             }
             g.lane_p[1][4][4] = 0;
@@ -698,7 +842,7 @@ int main(void)
         k_audio_sync(&a, &g);
         k_audio_note(&a, 0, 57, 100, 1);
         k_audio_render(&a, f, 2048);
-        for(i = 0; i < 4096; ++i) assert(q[i] == (int32_t)lrintf(f[i] * 32768.f) * 128);
+        for(i = 0; i < 4096; ++i) assert(q[i] == (int32_t)lrintf(f[i] * 4194304.f));   /* (the same Q22 word: full scale 32767 << 7) */
     }
 
     /* A rate other than the tables' keeps the pitch: the same note, counted in zero crossings per second. */
@@ -970,8 +1114,10 @@ int main(void)
                 for (int j = 0; j < 2 * 4410; j++) e += fabs(bb[j]);
                 tail[send] = e;
             }
-            if (!(tail[1] > 10.0 * tail[0] + 1e-3)) printf("bus %d: tail %g sent, %g not\n", bus + 1, tail[1], tail[0]);
-            assert(tail[1] > 10.0 * tail[0] + 1e-3);
+            if (!(tail[1] > 3.0 * tail[0] + 1e-3 && tail[0] < 1e-5 * 2 * 4410)) printf("bus %d: tail %g sent, %g not\n", bus + 1, tail[1], tail[0]);
+            /* (not sent: under -100 dBFS on average, the DC blocker's last residue: the 22-bit output shows it, the 16-bit one
+             * rounded it to 0) */
+            assert(tail[1] > 3.0 * tail[0] + 1e-3 && tail[0] < 1e-5 * 2 * 4410);
         }
     }
     {   /* the master limiter: a hot mix (every track a loud chord, the faders and the master up) never passes -1 dBFS (nor full

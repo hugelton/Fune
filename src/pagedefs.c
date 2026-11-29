@@ -8,6 +8,8 @@
 #include "kreisel_plugin.h"
 #include "kreisel_engine_api.h"
 #include "kreisel_fx.h"
+#include "kreisel_dsp.h"
+#include "kreisel_engine_types.h"   /* (a synth's own voice cap, engine_t.poly) */
 
 static const char *const N_LWAVE[] = {"Sin", "Tri", "Saw", "Sqr", "S&H", 0};
 static const char *const N_AMODE[] = {"Off", "Up", "Dn", "UpDn", "Rnd", "Ord", "Repeat", "DnUp", "Up+8", "Conv", "Divg", "Pinky",
@@ -23,24 +25,30 @@ static const char *const N_CLOCK[] = {"INT", "USB", "TRS", 0};
 #endif
 
 static const KParamDesc ROLL[4] = {   /* the step in hand, and its note, length and velocity */
-    {"STEP", KF_STEPS, 0, 15, 0, 0, 0}, {"NOTE", KF_MNOTE, 24, 96, 60, 0, 0}, {"LEN", KF_INT, 1, 16, 1, 0, 0}, {"VEL", KF_INT, 1, 127, 100, 0, 0},
+    {"TIME", KF_TIME12, -5, 186, 0, 0, 0}, {"NOTE", KF_MNOTE, 24, 96, 60, 0, 0}, {"LEN", KF_INT, 1, 16, 1, 0, 0}, {"VEL", KF_INT, 1, 127, 100, 0, 0},
 };
 static const char *const N_LLANE[] = {"All", "1", "2", "3", "4", "5", "6", "7", "8", 0};
-static const KParamDesc LFO[9] = {   /* the LFO, then (the second row) where it goes: Felucca's LFO DEST, 0 = none; a drum track's: which lane */
+static const KParamDesc LFO[16] = {   /* the LFO, then (the second row) where it goes: Felucca's LFO DEST, 0 = none; a drum track's: which lane */
     {"RATE", KF_LFOHZ, 0, 127, 60, 0, 0}, {"WAVE", KF_ENUM, 0, 4, 0, N_LWAVE, 0}, {"PHS", KF_INT, 0, 127, 0, 0, 0}, {"FADE", KF_TIME, 0, 127, 0, 0, 0},
     {"PIT", KF_BIPCT, -64, 63, 0, 0, 0}, {"FLT", KF_BIPCT, -64, 63, 0, 0, 0}, {"SHP", KF_BIPCT, -64, 63, 0, 0, 0}, {"AMP", KF_BIPCT, -64, 63, 0, 0, 0},
     {"LANE", KF_ENUM, 0, 8, 0, N_LLANE, 0},
+    {"VOWL", KF_BIPCT, -64, 63, 0, 0, 0}, {"SHFT", KF_BIPCT, -64, 63, 0, 0, 0}, {"RES", KF_BIPCT, -64, 63, 0, 0, 0}, {"BRTH", KF_BIPCT, -64, 63, 0, 0, 0},   /* (9 .. 15: an engine's own targets,
+                                       * K_LFO_OWN: the Formant's Vowel, Shift, Res, Breath, Tone, Pitch, Level) */
+    {"TONE", KF_BIPCT, -64, 63, 0, 0, 0}, {"PIT", KF_BIPCT, -64, 63, 0, 0, 0}, {"LVL", KF_BIPCT, -64, 63, 0, 0, 0},
 };
-static const KParamDesc ARP[4] = {
+static const char *const N_HOLD[] = {"Off", "On", 0};
+static const KParamDesc ARP[5] = {   /* (HOLD, 2026-11-21: the keys let go keep sounding; new ones after all were let go replace them) */
     {"MODE", KF_ENUM, 0, 14, 0, N_AMODE, 0}, {"RATE", KF_ENUM, 0, 9, 2, N_DIV, 0}, {"OCT", KF_INT, 1, 4, 1, 0, 0}, {"GATE", KF_PCT, 1, 127, 64, 0, 0},
+    {"HOLD", KF_ENUM, 0, 1, 0, N_HOLD, 0},
 };
 static const KParamDesc SCL[4] = {
     {"ROOT", KF_NOTE, 0, 11, 0, 0, 0}, {"SCL", KF_ENUM, 0, 15, 0, N_SCALE, 0}, {"QNT", KF_ENUM, 0, 4, 0, N_QUANT, 0}, {"TRN", KF_SEMI, -24, 24, 0, 0, 0},
 };
-static const char *const N_PROB[] = {"100%", "75%", "50%", "25%", 0};   /* a step's chance (KApp.chance: 0 always .. 3 a quarter) */
+static const char *const N_PROB[] = {"100%", "75%", "50%", "25%", "1:2", "2:2", "1:4", "2:4", "3:4", "4:4", "1st", "!1st", "Fill", "!Fil", 0};   /* a step's condition (KApp.chance,
+                                             * K_COND_*: the chances, then the passes of the pattern; 2026-11-21) */
 static const KParamDesc SEQC[4] = {   /* STEP's and DRUM's cards: the clock's three, then the step in hand's chance (a step's
                                        * value is a card's, not a tool's) */
-    {"BPM", KF_BPM, 40, 240, 120, 0, 0}, {"SWG", KF_PCT, 0, 100, 0, 0, 0}, {"CLK", KF_ENUM, 0, 2, 0, N_CLOCK, 0}, {"PROB", KF_ENUM, 0, 3, 0, N_PROB, 0},
+    {"BPM", KF_BPM, 40, 240, 120, 0, 0}, {"SWG", KF_PCT, 0, 100, 0, 0, 0}, {"CLK", KF_ENUM, 0, 2, 0, N_CLOCK, 0}, {"PROB", KF_ENUM, 0, K_CONDS - 1, 0, N_PROB, 0},
 };
 
 const KParamDesc *k_page_desc(KPage page)
@@ -98,7 +106,12 @@ int k_plugin_fits(const KPlugin *p, const KDeviceCaps *c, uint32_t used)
     if (p->fs && c->fs && p->fs != c->fs) return K_PLUG_E_RATE;
     if (p->needs & ~c->has) return K_PLUG_E_NEED;
     if (p->ram && (p->ram > c->ram || used > c->ram - p->ram)) return K_PLUG_E_RAM;
-    if (p->cost && (uint32_t)p->cost * (p->kind == K_PLUG_EFFECT ? 1u : (c->voices ? c->voices : 1u)) > c->cost) return K_PLUG_E_CPU;
+    if (p->cost) {   /* a voice's time x the voices a track plays: the device's, or fewer when the engine caps them (poly; 1.5) */
+        const uint32_t poly = p->kind == K_PLUG_SYNTH && p->dsp ? ((const engine_t *)p->dsp)->poly : 0u;
+        uint32_t nv = p->kind == K_PLUG_EFFECT ? 1u : (c->voices ? c->voices : 1u);
+        if (poly && poly < nv) nv = poly;
+        if ((uint32_t)p->cost * nv > c->cost) return K_PLUG_E_CPU;
+    }
     return 0;
 }
 static int uid_ok(uint32_t uid)   /* four printable characters, at least one lower case (Hügelton's own: upper case and digits) */
@@ -127,7 +140,8 @@ int k_plugin_lane_params(int index)
     return p->desc->nparams < K_LANE_VALS ? p->desc->nparams : K_LANE_VALS;
 }
 /* ------------------------------------------------- a plugin's screens, the host's view of itself (kreisel_plugin_ui.h) --- */
-static KHostApi host_api = {sizeof(KHostApi), K_HOST_API_VERSION, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+void *k_audio_part_mem(const void *part);          /* (kreisel_audio.c) */
+static KHostApi host_api = {sizeof(KHostApi), K_HOST_API_VERSION, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, k_audio_part_mem};
 const KHostApi *k_host_api(void) { return &host_api; }
 static void host_room(void)
 {
@@ -151,6 +165,39 @@ static const KPluginExt *plugin_ext(const KPlugin *p)
 {
     const KPluginExt *e = p ? p->ext : 0;
     return e && e->version >= 1 && e->size >= offsetof(KPluginExt, draw) ? e : 0;
+}
+/* (interface 1.9) the voices the engine lets a part play now, as far as it knows the field; 0: not said */
+int k_plugin_part_voices(int index, const void *part)
+{
+    const KPluginExt *e = index >= K_ENGINE_COUNT && index < k_plugin_count() ? plugin_ext(k_plugin_at(index)) : 0;
+    return e && e->size >= offsetof(KPluginExt, voices) + sizeof e->voices && e->voices ? e->voices(part) : 0;
+}
+/* its factory presets, as far as it knows them (interface 1.5) */
+static int ext_npresets(const KPluginExt *e)
+{
+    return e && e->size >= offsetof(KPluginExt, npresets) + sizeof e->npresets && e->presets ? e->npresets : 0;
+}
+int k_plugin_preset_count(uint32_t uid)
+{
+    const int i = k_engine_find(uid);
+    return i >= K_ENGINE_COUNT ? ext_npresets(plugin_ext(k_plugin_at(i))) : 0;
+}
+const KPreset *k_plugin_preset(uint32_t uid, int n)
+{
+    const int i = k_engine_find(uid);
+    const KPluginExt *e = i >= K_ENGINE_COUNT ? plugin_ext(k_plugin_at(i)) : 0;
+    return n >= 0 && n < ext_npresets(e) && e->presets[n].name && e->presets[n].set ? &e->presets[n] : 0;
+}
+/* its full name, as far as it knows one (interface 1.6), or 0 */
+static const char *ext_long_name(const KPluginExt *e)
+{
+    return e && e->version >= 3 && e->size >= offsetof(KPluginExt, long_name) + sizeof e->long_name && e->long_name && e->long_name[0]
+           ? e->long_name : 0;
+}
+const char *k_engine_long_name(int engine)
+{
+    const char *n = engine >= K_ENGINE_COUNT && engine < k_plugin_count() ? ext_long_name(plugin_ext(k_plugin_at(engine))) : 0;
+    return n ? n : k_engine_at(engine)->name;
 }
 static void (*ext_draw(const KPluginExt *e))(const KDraw *, int, const int16_t *, int)
 {
@@ -249,6 +296,11 @@ int k_plugin_check(const KPlugin *p, int builtin)
     if (d->page2 > d->nparams) return K_PLUG_E_DESC;   /* (EDIT starts within its parameters) */
     if (p->ext && !plugin_ext(p)) return K_PLUG_E_DESC;   /* (an extension it says it has, but that is not one) */
     if (!layouts_ok(plugin_ext(p), d, p->kind)) return K_PLUG_E_DESC;
+    {   /* (1.6) a long name, when it says one: printable ASCII, 1 .. 23 characters */
+        const char *ln = ext_long_name(plugin_ext(p));
+        int n = 0;
+        for (; ln && ln[n]; n++) if (ln[n] < ' ' || ln[n] > '~' || n >= 23) return K_PLUG_E_DESC;
+    }
     return 0;
 }
 
@@ -294,6 +346,11 @@ int k_plugin_register_host(const KPlugin *p)
 /* the engines by the registry: a track's sound is an index into it */
 int k_engine_count(void) { return k_plugin_count(); }
 const KEngine *k_engine_at(int index) { return k_plugin_at(index)->desc; }
+void (*k_engine_tile(int index))(const struct KDraw *, const int16_t *, int, int)
+{
+    const uintptr_t d = (uintptr_t)k_engine_at(index), lo = (uintptr_t)&K_ENGINE[0], hi = (uintptr_t)&K_ENGINE[K_ENGINE_COUNT];
+    return d >= lo && d < hi ? ((const KEngine *)d)->tile : 0;   /* (the built-in table's alone: a plugin's descriptor may end before tile) */
+}
 uint32_t k_engine_uid(int index) { return index >= 0 && index < k_plugin_count() ? k_plugin_at(index)->desc->uid : 0; }
 int k_engine_find(uint32_t uid)
 {
@@ -311,4 +368,47 @@ int k_param_clamp(const KParamDesc *d, int v)
         if (n && hi > n - 1) hi = n - 1;
     }
     return v < d->min ? d->min : v > hi ? hi : v;
+}
+
+/* ---- tooltips (the web app's, a mouse resting on a control): the full name of what a card or a mark abbreviates, and the named controls with
+ * their keys. One place for the words, beside the labels; ASCII, a name and not a sentence. k_tip_full: a card's label (any case) to its full
+ * name, 0 when it is not an abbreviation; k_tip_named: a control by its key ("glo", "play", "engine" ...) to its text ---- */
+static const struct { const char *abbr, *full; } TIP_FULL[] = {
+    {"Cut", "Cutoff"}, {"Res", "Resonance"}, {"Dtn", "Detune"}, {"Drv", "Drive"}, {"Atk", "Attack"}, {"Dcay", "Decay"}, {"Pdcy", "Pitch decay"},
+    {"Pdep", "Pitch depth"}, {"Ptim", "Pitch time"}, {"Shft", "Shift"}, {"Brth", "Breath"}, {"Vowl", "Vowel"}, {"Vow2", "Vowel 2"}, {"Vrat", "Vibrato rate"},
+    {"Vib", "Vibrato"}, {"Lvl", "Level"}, {"Lvl1", "Level 1"}, {"Lvl2", "Level 2"}, {"Lvl3", "Level 3"}, {"Nlvl", "Noise level"}, {"Noi", "Noise"},
+    {"Nois", "Noise"}, {"Ktr", "Key tracking"}, {"Swg", "Swing"}, {"Clk", "Clock"}, {"Prob", "Probability"}, {"Qnt", "Quantize"}, {"Trn", "Transpose"},
+    {"Scl", "Scale"}, {"Flt", "Filter"}, {"Shp", "Shape"}, {"Swp", "Sweep"}, {"Phs", "Phase"}, {"Crsh", "Bit crush"}, {"Feed", "Feedback"},
+    {"Srate", "Sample rate"}, {"Humn", "Humanize"}, {"Mod", "Modulation"}, {"Vel", "Velocity"}, {"Oct", "Octave"}, {"Pw", "Pulse width"},
+    {"Sub", "Sub oscillator"}, {"Subp", "Sub pitch"}, {"Osc", "Oscillator"}, {"Env", "Envelope"}, {"Lfo", "Low frequency oscillator"}, {"Bpm", "Tempo"},
+    {"W1", "Wave 1"}, {"W2", "Wave 2"}, {"W3", "Wave 3"}, {"Dca1", "Amplitude envelope 1"}, {"Dca2", "Amplitude envelope 2"}, {"Dco1", "Pitch envelope 1"},
+    {"Dco2", "Pitch envelope 2"}, {"Dcw1", "Wave envelope 1"}, {"Dcw2", "Wave envelope 2"}, {"Pvol", "Pitch volume"}, {"Ktun", "Key tune"}, {"Kdcy", "Key decay"},
+};
+const char *k_tip_full(const char *label)
+{
+    size_t i, n;
+    char a[16];
+    if (!label || !label[0]) return 0;
+    for (n = 0; label[n] && n + 1 < sizeof a; n++) a[n] = (char)(label[n] >= 'A' && label[n] <= 'Z' ? label[n] + 32 : label[n]);
+    a[n] = 0;
+    for (i = 0; i < sizeof TIP_FULL / sizeof *TIP_FULL; i++) {
+        char b[16];
+        size_t j;
+        for (j = 0; TIP_FULL[i].abbr[j] && j + 1 < sizeof b; j++) b[j] = (char)(TIP_FULL[i].abbr[j] >= 'A' && TIP_FULL[i].abbr[j] <= 'Z' ? TIP_FULL[i].abbr[j] + 32 : TIP_FULL[i].abbr[j]);
+        b[j] = 0;
+        if (!strcmp(a, b)) return TIP_FULL[i].full;
+    }
+    return 0;
+}
+static const struct { const char *key, *text; } TIP_NAMED[] = {
+    {"engine", "Engine"}, {"play", "Play (Space)"}, {"rec", "Record"}, {"pattern", "Next pattern"}, {"menu", "Pages (0)"}, {"tools", "Tools (backslash)"},
+    {"save", "Save (Cmd+S)"}, {"track", "Track (Page Up, Page Down, Cmd+number)"}, {"strip", "Track (double-click: its Sound)"}, {"preset", "Preset (double-click: its name)"}, {"tempo", "Tempo (Shift+Space taps it)"}, {"volume", "Volume"},
+    {"glo", "Glo: scenes (` held)"}, {"seq", "Seq: held with Play taps the tempo"}, {"home", "Home (1)"}, {"file", "File: export, import"}, {"midi", "MIDI in"},
+    {"link", "Link to an FM-1"}, {"audio", "Audio"},   /* (the speaker: starts the sound; "Sound" is the page alone) */
+};
+const char *k_tip_named(const char *key)
+{
+    size_t i;
+    for (i = 0; key && i < sizeof TIP_NAMED / sizeof *TIP_NAMED; i++) if (!strcmp(key, TIP_NAMED[i].key)) return TIP_NAMED[i].text;
+    return 0;
 }

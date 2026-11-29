@@ -3,7 +3,8 @@
  * From Pendel (the author's own), relicensed MPL-2.0 for Kreisel, 2026-11-07. */
 /* More effects for the rack, three values each (a third added 2026-11-12: at its middle each sounds as before). Mono in, mono out; each keeps some of the dry sound where it belongs to
  * the effect (a flanger's comb, a room's direct sound), and the rack's mix sets the rest. A rate is an index into
- * PD_LFO_INC (0.05 .. 12.8 Hz, exponential). Delay lines are int16, sized to what the effect reads (8 KiB at most). */
+ * PD_LFO_INC (0.05 .. 12.8 Hz, exponential). Delay lines are int16, sized to what the effect reads (8 KiB at most; the room's
+ * 16.5 KiB, 8.3 at PD_ROOM_DECIM 2). */
 #ifndef PD_EFFECTS_H
 #define PD_EFFECTS_H
 
@@ -41,9 +42,12 @@ enum { PD_PIT_SEMI, PD_PIT_FEEDBACK, PD_PIT_FINE, PD_PIT_PARAMS };   /* -12 .. +
                                                                  * -50 .. +50 cents (pd_pitch_cents) */
 extern const PendelDSP PD_FX_PITCH;
 
-enum { PD_ROOM_SIZE, PD_ROOM_DECAY, PD_ROOM_TONE, PD_ROOM_PARAMS };   /* a small room: 15 .. 60 ms, an early tap and a dark tail; tone:
-                                                                 * the tail's damping, darker below the middle, brighter above */
+/* a room (2026-11-25): four damped combs and two all-passes a side (pd_effects.c). SIZE: the combs' spacing (0.4 .. 1.3 x);
+ * DECAY: the tail's time to fall 60 dB, 0.2 .. 4 s (0.9 at the middle); TONE: the tail's damping, darker below the middle, brighter
+ * above. As an insert (process) the direct sound (0.78) and the tail; pd_room_stereo: the tail alone, a side each (the bus) */
+enum { PD_ROOM_SIZE, PD_ROOM_DECAY, PD_ROOM_TONE, PD_ROOM_PARAMS };
 extern const PendelDSP PD_FX_ROOM;
+void pd_room_stereo(void *state, const pd_sample *in, pd_sample *left, pd_sample *right, unsigned frames);
 
 /* an amp: preamp stages on a 12AX7 curve (PD_TUBE), a three-band tone stack (a state-variable filter's low, band and
  * high, centred where the model's stack dips), a power stage's soft limit, a speaker cabinet (a resonant high-pass at
@@ -61,5 +65,8 @@ static inline int32_t pd_pitch_cents(int32_t v)
     const int32_t d = pd_clamp(v, 0, PD_PARAM_MAX) - PD_PARAM_MID;
     return (d * 50 + (d < 0 ? -8192 : 8192)) / 16384;
 }
+
+/* a silent block of an effect whose memory is all zero, without running it (Tremolo, Phaser, Flanger, Room, Delay; 0: run it) */
+int pd_fx_idle(const PendelDSP *fx, void *st, unsigned frames, int known);
 
 #endif

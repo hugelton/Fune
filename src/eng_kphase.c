@@ -30,9 +30,19 @@ static void kphase_note_on(track_t *t, voice_t *v)
 
 /* a line's bend: the point d (a phase) where the first half of the cosine ends, and the reciprocals that map the two parts */
 typedef struct { uint32_t d, k1, k2; } kpd_t;   /* (k1 = 2^47 / d < 2^22, k2 = 2^47 / (2^32 - d) <= 2^16: 32 bits) */
+/* the bend's point d falls exponentially with DCW, 0.5 (no bend) .. 2^-6 (as before, its ends), 2^(-5 DCW): the brightness then grows
+ * evenly along the knob. d falling linearly (0.5 - 0.484 DCW) left the lower half of DCW near a sine (a saw's spectral centroid 1.09
+ * harmonics at 64, 2.0 at 127; 2026-11-26). 2^(-k / 32), Q15 */
+static const uint16_t KPD_EXP2[33] = {
+    32768, 32066, 31379, 30706, 30048, 29405, 28774, 28158, 27554, 26964, 26386,
+    25821, 25268, 24726, 24196, 23678, 23170, 22674, 22188, 21713, 21247, 20792,
+    20347, 19911, 19484, 19066, 18658, 18258, 17867, 17484, 17109, 16743, 16384,
+};
 static inline void kphase_bend(kpd_t *b, int32_t dcw)   /* dcw 0 .. 32767 */
 {
-    b->d = 0x80000000u - (uint32_t)(k_smul(dcw, 0x7C000000) / 32767);   /* 0.5 (no bend) .. ~0.016 */
+    const uint32_t y = (uint32_t)clamp(dcw, 0, 32767) * 5u, i = y >> 15, f = y & 32767u, j = f >> 10;   /* 2^-(y / 2^15): 2^-i x 2^-(f / 2^15) */
+    const uint32_t e = KPD_EXP2[j] - (((uint32_t)(KPD_EXP2[j] - KPD_EXP2[j + 1]) * (f & 1023u)) >> 10);
+    b->d = (1u << (16u - i)) * e;   /* 2^31 .. 2^26 (Q32 of a turn) */
     b->k1 = (uint32_t)(((uint64_t)0x80000000u << 16) / b->d);
     b->k2 = (uint32_t)(((uint64_t)0x80000000u << 16) / (0xFFFFFFFFu - b->d + 1u));
 }
@@ -94,25 +104,36 @@ static int32_t kphase_eg_tick(voice_t *v, int lv, int16_t a, int16_t d, int16_t 
     return level >> 9;
 }
 
+/* how far a resonant wave's DCW may open at this pitch: its inner sine (1 + DCW x 14 times the pitch) stays under FS / 4 (its
+ * window's sidebands reach far past it: under 0.45 FS they still folded back, -24 dB at C7). 32767: all the way, as every note
+ * under ~735 Hz has. The bent waves keep their DCW: a cap on the bend's sharpness (its fast part at least 1.5 samples) changed C6
+ * and C7 but not their alias figure (-68.7, -53.4 dB). One 32-bit divide a line and block, for a resonant wave only. */
+static int32_t kphase_dcw_cap(uint32_t w, uint32_t inc)
+{
+    const uint32_t q = inc >> 16, r = w < 5u ? 0xFFFFFFFFu : q ? 0x40000000u / q : 0xFFFFFFFFu;   /* the ratio's top, Q16 */
+    return r >= 65536u + 32767u * 28u ? 32767 : r <= 65536u ? 0 : (int32_t)((r - 65536u) / 28u);
+}
+
 static void kphase_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m)
 {
     const int16_t *p = t->p;
     const uint32_t w1 = (uint32_t)clamp(p[P_E4], 0, 7), w2 = (uint32_t)clamp(p[P_E8], 0, 7);
     const int32_t semi = clamp(p[P_E0], -24, 24), det = clamp(p[P_E2], 0, 50), ring = p[P_E3] != 0;
     const int32_t l1 = clamp(p[P_E7], 0, 127) * 193, l2 = clamp(p[P_E11], 0, 127) * 193, sub = clamp(p[P_E12], 0, 127) * 160;
-    const int32_t fold = clamp(p[P_E13], 0, 127), nz = clamp(p[P_E14], 0, 127) * 120, drv = clamp(p[P_E15], 0, 127), drive = 32768 + drv * 512;
+    const int32_t fold = clamp(p[P_E13], 0, 127), nz = clamp(p[P_E14], 0, 127) * 120, drv = clamp(p[P_E15], 0, 127), drive = 32768 + drv_amt(drv) * 512;
     const int32_t lev = clamp(p[P_E17], 0, 127) * 258, vs = clamp(p[P_E18], 0, 127);
     const int32_t velc = v->vel ? (int32_t)((((127 - vs) * 127 + vs * (int32_t)v->vel) << 12) / (127 * (int32_t)v->vel)) : 4096;
     /* the three envelopes: DCW and DCO here, DCA the host's (voice_amp). Each line takes its own amount of the shared one. */
     const int32_t dcw_env = kphase_eg_tick(v, 3, p[P_E2_DLY], p[P_E2_HOLD], p[P_E2_CRV], p[P_E2_AMT]);
     const int32_t dco_env = kphase_eg_tick(v, 5, p[P_X_A], p[P_X_D], p[P_X_S], p[P_X_R]);
     const int32_t dmod = (clamp(p[P_E16], 0, 127) * (v->pitch16 - 60 * 16) >> 6) + m->cutoff;   /* KTR, and the LFO's FLT */
-    const int32_t d1 = clamp(k_mulsh(clamp(p[P_E6], 0, 127) * 258, dcw_env, 15) + dmod, 0, 32767);
-    const int32_t d2 = clamp(k_mulsh(clamp(p[P_E10], 0, 127) * 258, dcw_env, 15) + dmod, 0, 32767);
+    int32_t d1 = clamp(k_mulsh(clamp(p[P_E6], 0, 127) * 258, dcw_env, 15) + dmod, 0, 32767);
+    int32_t d2 = clamp(k_mulsh(clamp(p[P_E10], 0, 127) * 258, dcw_env, 15) + dmod, 0, 32767);
     const int32_t o1 = (clamp(p[P_E5], -24, 24) * 16 * dco_env) >> 15, o2 = (clamp(p[P_E9], -24, 24) * 16 * dco_env) >> 15;   /* 1/16 st */
     uint32_t inc1, inc2, ph1 = v->ph[0], ph2 = v->ph[1], ph3 = v->ph[2], i;
-    int32_t nst = v->s[2], base = m->pitch16;
+    int32_t nst = v->s[2], base = m->pitch16, fn = m->fine;
     kpd_t b1, b2;
+    int32_t be1 = -1, be2 = -1;
     {   /* glide: the pitch moves from the last note's to this one's, slower as GLIDE rises */
         const int32_t g = clamp(p[P_E1], 0, 127), target = m->pitch16 * 256;
         int32_t cur = v->s[7] == INT32_MIN || !g ? target : v->s[7];
@@ -120,17 +141,23 @@ static void kphase_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, cons
         v->s[7] = cur;
         t->glide_last = cur;
         base = cur >> 8;
+        if (cur != target) fn += ((cur & 255) * 15) >> 8;   /* (the glide's part of a 1/16 semitone, as fine: in 1/16 steps a slow glide stepped) */
     }
-    if (base == m->pitch16 && !o1 && !det) inc1 = m->inc;
+    if (base == m->pitch16 && !o1 && !det && fn == m->fine) inc1 = m->inc;
     else {   /* (DTN half each way, line 1 down and line 2 up: the pitch heard stays on the note) */
         inc1 = det ? cents_inc(clamp(base + o1, 0, 2047), -(det / 2), 0) : pitch_inc((uint32_t)clamp(base + o1, 0, 2047));
-        if (m->fine) inc1 += (uint32_t)((int32_t)(inc1 >> 12) * m->fine);
+        if (fn) inc1 += (uint32_t)((int32_t)(inc1 >> 12) * fn);
     }
     inc2 = cents_inc(clamp(base + semi * 16 + o2, 0, 2047), det - det / 2, 0);
-    if (m->fine) inc2 += (uint32_t)((int32_t)(inc2 >> 12) * m->fine);
+    if (fn) inc2 += (uint32_t)((int32_t)(inc2 >> 12) * fn);
     /* DCW glides from the last block's to this one's across the block (s[0], s[1]: the last, + 1; 0 none yet): a step at the
      * block's edge was heard as a click, most on the resonant waves, whose inner sine's phase jumps with it (ph x ratio). The
      * resonant ratio follows it each sample, the bend (its divisions) each 8. */
+    {   /* the high notes' caps (the DCW's glide starts from the last block's, already capped) */
+        const int32_t m1 = kphase_dcw_cap(w1, inc1), m2 = kphase_dcw_cap(w2, inc2);
+        if (d1 > m1) d1 = m1;
+        if (d2 > m2) d2 = m2;
+    }
     int32_t c1 = v->s[0] ? v->s[0] - 1 : d1, c2 = v->s[1] ? v->s[1] - 1 : d2;   /* where each line's DCW is now, << 8 below */
     const int32_t st1 = ((d1 - c1) * 256) / (int32_t)(n ? n : 1), st2 = ((d2 - c2) * 256) / (int32_t)(n ? n : 1);
     c1 *= 256; c2 *= 256;
@@ -139,23 +166,29 @@ static void kphase_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, cons
         int32_t a, b, s, e1, e2;
         c1 += st1; c2 += st2;
         e1 = c1 >> 8; e2 = c2 >> 8;
-        if (!(i & 7)) { kphase_bend(&b1, e1); kphase_bend(&b2, e2); }
+        if (!(i & 7)) {   /* (only when the DCW moved: its divides are the cost; at rest the same bend) */
+            if (!i || e1 != be1) { kphase_bend(&b1, e1); be1 = e1; }
+            if (!i || e2 != be2) { kphase_bend(&b2, e2); be2 = e2; }
+        }
         a = kphase_line(w1, ph1, &b1, e1); b = kphase_line(w2, ph2, &b2, e2);
         s = ring ? mulq15(mulq15(a, b), l1) : mulq15(a, l1) + mulq15(b, l2);
         ph1 += inc1;
         ph2 += inc2;
-        if (sub) { s += mulq15(ph3 < 0x80000000u ? 16000 : -16000, sub); }
+        if (sub) {   /* the sub square, its edges band-limited above ~340 Hz (under, as it always was) */
+            const uint32_t is = inc1 >> 1;
+            s += mulq15(is >= (1u << 24) ? -((osc_pulse(ph3, is, 0x80000000u) * 16000) >> 14) : ph3 < 0x80000000u ? 16000 : -16000, sub);
+        }
         ph3 += inc1 >> 1;
         if (nz) s += mulq15((int32_t)(noise32(&nst) >> 17) - 16384, nz);
         if (fold) {   /* a wavefolder: the signal raised, then folded back where it passes the rails */
-            int32_t x = s + k_mulsh(s, fold * 400, 15);   /* (64 bits: s to ~66000 x 50800 passes 2^31) */
+            int32_t x = s + k_mulsh(s, drv_amt(fold) * 400, 15);   /* (64 bits: s to ~66000 x 50800 passes 2^31) */
             while (x > 32767 || x < -32767) x = x > 32767 ? 65534 - x : -65534 - x;
-            s = x;
+            s = drv_in(s, x, fold);   /* (FOLD 1 .. 15: FOLD 16's mixed in: at 1 a full mix's peaks folded at once) */
         }
-        if (drv) s = softclip(((s >> 2) * (drive >> 2)) >> 11);
+        if (drv) s = drv_in(s, softclip(((s >> 2) * (drive >> 2)) >> 11), drv);
         s = mulq15(s, lev);
         s += s >> 1;   /* x 1.5 (+3.5 dB): its near-sines sounded quieter than the other engines at the same LEVEL */
-        if (velc != 4096) s = k_mulsh(s, velc, 12);
+        if (velc != 4096) s = vel_mul(s, velc);
         s = s > 65535 ? 65535 : s < -65535 ? -65535 : s;   /* (voice_amp's product: below 2^31 with the amp at full) */
         out[i] += voice_amp(s, m, i);
     }

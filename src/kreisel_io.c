@@ -27,7 +27,7 @@ const int k_io_map_desk_n = (int)(sizeof k_io_map_desk / sizeof k_io_map_desk[0]
 
 /* the Cardputer Zero's keys: its orange Fn keys work without Fn, the app types nothing. F Z X C the cursor (up,
  * left, down, right), K L the value up and down (its PgUp PgDn), held: repeating; 1 .. 0 the pages (its F1 .. F10): 1 HOME, 2 SEQ,
- * 3 GLO, 4 SYNTH, 5 EDIT, 6 ENV, 7 LFO, 8 FX, 9 ARP, 0 every page; , . ALGORITHM; r REC, s SAVE, g settings, u undo, [ ] octave,
+ * 3 GLO (held: the scenes, the mutes and solos on the letters, k_io_glo_key), 4 SYNTH, 5 EDIT, 6 ENV, 7 LFO, 8 FX, 9 ARP, 0 every page; , . ALGORITHM; r REC, s SAVE, g settings, u undo, [ ] octave,
  * o p presets. With Fn held the device sends the arrows, PgUp, the F-keys: the same */
 #define KEY2(c, k, act, a, b, rep) {KIO_KEY, 0, c, act, rep, a, b}, {KIO_KEY, 0, k, act, rep, a, b}
 const KIOMap k_io_map_zero[] = {
@@ -39,7 +39,7 @@ const KIOMap k_io_map_zero[] = {
     KEY2('l', KIO_K_PGDN, KIO_DO_ACTION, K_ACT_VALUE_DELTA, -1, 1),
     KEY2('1', KIO_K_F1 + 0, KIO_DO_ACTION, K_ACT_BACK, 0, 0),   /* HOME: the mixer, again its macros */
     KEY2('2', KIO_K_F1 + 1, KIO_DO_GROUP, K_GROUP_PATTERN, 0, 0),
-    KEY2('3', KIO_K_F1 + 2, KIO_DO_GROUP, K_GROUP_GLO, 0, 0),
+    KEY2('3', KIO_K_F1 + 2, KIO_DO_GROUP_HOLD, K_GROUP_GLO, 0, 0),   /* (held: the scenes' keys, k_io_glo_key) */
     KEY2('4', KIO_K_F1 + 3, KIO_DO_GROUP, K_GROUP_SOUND, 0, 0),
     KEY2('5', KIO_K_F1 + 4, KIO_DO_GROUP, K_GROUP_EDIT, 0, 0),
     KEY2('6', KIO_K_F1 + 5, KIO_DO_GROUP, K_GROUP_ENV, 0, 0),
@@ -58,6 +58,17 @@ const KIOMap k_io_map_zero[] = {
     {KIO_KEY, 0, ',', KIO_DO_ACTION, 0, K_ACT_TYPE_DELTA, -1},   /* , . ALGORITHM (2026-11-12): the pattern on SEQ, the engine on its pages, */
     {KIO_KEY, 0, '.', KIO_DO_ACTION, 0, K_ACT_TYPE_DELTA, 1},    /* the effect on FX (the keyboard alone had no way to them) */
     {KIO_KEY, 0, '\r', KIO_DO_HOLD, 0, K_ACT_GRAB, 0},   /* OK: pressed OK; held, a grip (the roll as cells: the arrows edit the note) */
+#ifndef KREISEL_BITMAP_FONT   /* (the FM-1 has no keyboard: its image as it was) */
+    {KIO_KEY, 0, '\b', KIO_DO_ACTION, 0, K_ACT_BACK, 2},   /* Del: no, back (2026-11-20: it did nothing without a mouse); on the engine's
+                                                              bar the engine before (OK: the one after) */
+    /* the same without Fn (2026-11-20, the owner: "Fn as little as possible"): letters for what , . [ ] do, and the track */
+    {KIO_KEY, 0, 'b', KIO_DO_ACTION, 0, K_ACT_TYPE_DELTA, -1},   /* b n ALGORITHM: the engine, the pattern, the effect */
+    {KIO_KEY, 0, 'n', KIO_DO_ACTION, 0, K_ACT_TYPE_DELTA, 1},
+    {KIO_KEY, 0, 'h', KIO_DO_ACTION, 0, K_ACT_OCTAVE_DELTA, -1},   /* h j the octave */
+    {KIO_KEY, 0, 'j', KIO_DO_ACTION, 0, K_ACT_OCTAVE_DELTA, 1},
+    {KIO_KEY, 0, 'q', KIO_DO_ACTION, 0, K_ACT_TRACK_DELTA, -1},   /* q w the track */
+    {KIO_KEY, 0, 'w', KIO_DO_ACTION, 0, K_ACT_TRACK_DELTA, 1},
+#endif
 };
 const int k_io_map_zero_n = (int)(sizeof k_io_map_zero / sizeof k_io_map_zero[0]);
 
@@ -186,14 +197,53 @@ void k_io_set_in_name(const char *name)
 }
 const char *k_io_in_name(void) { return in_name; }
 
+static int key_row(KApp *a, const KIOMap *m, int code, int down, int repeat, uint32_t ms);
 int k_io_key(KApp *a, int code, int down, int repeat, uint32_t ms)
 {
     const KIOMap *m;
     if (!key_map || (m = find(key_map, key_n, KIO_KEY, 0, code)) == 0) return 0;
+    return key_row(a, m, code, down, repeat, ms);
+}
+#ifndef KREISEL_BITMAP_FONT
+/* the digits alone, as the Zero's table has them (1 HOME .. 0 the page menu): a computer whose letters are a keyboard of notes (the web) */
+int k_io_page_key(KApp *a, int code, int down, int repeat, uint32_t ms)
+{
+    const KIOMap *m;
+    if (code < '0' || code > '9' || (m = find(k_io_map_zero, k_io_map_zero_n, KIO_KEY, 0, code)) == 0) return 0;
+    return key_row(a, m, code, down, repeat, ms);
+}
+#endif
+static int key_row(KApp *a, const KIOMap *m, int code, int down, int repeat, uint32_t ms)
+{
     if (m->act == KIO_DO_HOLD) { if (!repeat) k_dispatch(a, (KAction){(KActionType)m->a, down ? 1 : 0, 0, ms}); return 1; }   /* (told its press and release) */
+    if (m->act == KIO_DO_GROUP_HOLD) { if (!repeat) k_dispatch(a, (KAction){down ? K_ACT_PAGE_GROUP_DOWN : K_ACT_PAGE_GROUP_UP, m->a, 0, ms}); return 1; }
     if (!down || (repeat && !m->repeat)) return 1;   /* (the key is the table's: its release, a repeat it does not want, nothing) */
+#ifndef KREISEL_BITMAP_FONT
+    if (m->act == KIO_DO_ACTION && m->a == K_ACT_VALUE_DELTA) {   /* a value key held: faster the longer (1, then 2, then 5 a repeat) */
+        static int held_code, held_n;
+        int step;
+        if (!repeat || code != held_code) { held_code = code; held_n = 0; }
+        else held_n++;
+        step = held_n >= 30 ? 5 : held_n >= 12 ? 2 : 1;
+        k_dispatch(a, (KAction){K_ACT_VALUE_DELTA, m->b * step, 0, ms});
+        return 1;
+    }
+#endif
     act(a, m, 0, ms);
     return 1;
+}
+
+static const char GLO_KEYS[24] = {'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k',   /* the white keys: scenes */
+                                   'z', 'x', 'c', 'v', 'b', 'n', 'm', ','};   /* the black keys: mutes, then solos */
+int k_io_glo_key(KApp *a, int code, int down, int repeat, uint32_t ms)
+{
+    int i;
+    if (a->group_held != K_GROUP_GLO) return 0;
+    for (i = 0; i < 24; i++) if (GLO_KEYS[i] == code) {
+        if (down && !repeat) k_dispatch(a, (KAction){K_ACT_KEY, i, 1, ms});   /* (its release: nothing, no note was started) */
+        return 1;
+    }
+    return 0;
 }
 
 #if K_WITH_CONNECT
@@ -250,7 +300,7 @@ int k_learn_action(KApp *a, KAction e)
     switch (e.type) {
     case K_ACT_BACK: case K_ACT_HOME_UP: k_learn_cancel(a); return 1;   /* Esc, HOME: no learning */
     case K_ACT_HOME_DOWN: return 1;
-    case K_ACT_PARAM_DELTA: { int i = a->win + e.a; if (!param_what(a, i, w, sizeof w)) return 0; } break;
+    case K_ACT_PARAM_DELTA: case K_ACT_KNOB_TURN: { int i = a->win + e.a; if (!param_what(a, i, w, sizeof w)) return 0; } break;
     case K_ACT_VALUE_DELTA: if (!node_what(a, a->focused, w, sizeof w)) return 0; break;
     case K_ACT_POINTER: { const int f = e.a >= 0 ? k_hit_focus(a, e.a, e.b) : -1; if (!node_what(a, f, w, sizeof w)) return 0; a->focused = f; } break;
     case K_ACT_PLAY: b = "play"; break;

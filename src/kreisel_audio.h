@@ -4,6 +4,7 @@
 #define KREISEL_AUDIO_H
 
 #include "kreisel.h"
+#include "kreisel_live_dsp.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -27,7 +28,7 @@
 #define K_SYS_VOICES (K_AUDIO_VOICES * K_TRACKS)   /* the system's, every track's together (a platform may set fewer: platforms.toml) */
 #endif
 #define K_ARP_LIVE_MAX 16       /* simultaneously held keys per track; no allocation */
-typedef struct { uint32_t order; uint8_t note, vel; } KArpKey;
+typedef struct { uint32_t order; uint8_t note, vel, up; } KArpKey;   /* (up: let go, kept by ARP's Hold) */
 typedef struct { uint64_t until; uint32_t order; uint8_t note, vel; } KArpSeqNote;
 #define K_AUDIO_BLOCK 32         /* CTL: the engines' control block, in frames */
 
@@ -72,11 +73,48 @@ typedef struct {
     int sound[K_TRACKS];
     int fader[K_TRACKS], pan[K_TRACKS];
     uint16_t steps[K_TRACKS][4];   /* each pattern's steps that have notes (KApp.steps) */
-    uint32_t chance[K_TRACKS][4];  /* their chances to sound (KApp.chance, 2 bits a step) */
+    uint64_t chance[K_TRACKS][4];  /* their conditions (KApp.chance, 4 bits a step, K_COND_*) */
+    uint8_t loop_pat[K_TRACKS];    /* the pattern the passes are counted of (0xFF: none yet) and its passes since it began (1:2 .. First) */
+    uint16_t loop_n[K_TRACKS];
+    uint8_t cond_next[K_TRACKS];   /* the next step's condition, thrown early for an early hit: 0 not yet, 1 it sounds, 2 it does not */
+    uint8_t early_at[K_TRACKS];    /* the step (at) whose early hits were put out (0xFF none) */
+    /* the step data (KApp's, k_audio_sync): locks, drum hits' timing, strengths */
+    KLock lk[K_LOCKS];
+    KHitX hx[K_HITX];
+    uint8_t lk_n, hx_n;
+    uint16_t lk_steps[K_TRACKS][4];   /* each pattern's steps with a lock */
+    uint16_t fx_steps[K_TRACKS][4];   /* with a hit off its time or struck again, and those early (a negative nudge) */
+    uint16_t early_steps[K_TRACKS][4];
+    uint16_t lane_lv[K_TRACKS][4][K_LANES][2];   /* KApp.lane_lv */
+    /* the locks in force on a track: those of the step last struck (ov_at, 0xFF none), until the next step */
+    uint8_t ov_at[K_TRACKS], ov_gain[K_TRACKS];
+    uint32_t ov_mask[K_TRACKS];                  /* bit k: engine value k (tp[P_E0 + k]); K_LOCK_LEVEL, K_LOCK_PAN: the gains below */
+    int16_t ov_val[K_TRACKS][K_LOCK_KS];
+    uint16_t ov_lmask[K_TRACKS][K_LANES];        /* a drum lane's: bits 0 .. 9 lane_p's values, 10 .. 13 the kit's (dp) */
+    int16_t ov_lval[K_TRACKS][K_LANES][14];
+    uint16_t ov_gl[K_TRACKS], ov_gr[K_TRACKS], ov_gm[K_TRACKS];
+    uint8_t aud[K_TRACKS];                       /* the track is heard (not muted, soloed or none is): a locked level stays silent when not */
+    uint16_t lv_q12[101];                        /* a level's gain (Q12) and a pan's two (Q12), made once (k_audio_init): the locked gains */
+    uint16_t pan_c[101], pan_s[101];
+    /* the hits to come within a step (a nudge, a ratchet), in frames from now */
+    struct { int64_t dur; int32_t left; uint8_t t, kind, lane, note, vel, len12, at, first; } hq[32];
+    uint8_t hq_n;
     uint32_t rng;                  /* the chances' dice (xorshift32 from a fixed seed: k_audio_init, so a test hears the same) */
-    uint8_t play_pat[K_TRACKS];    /* the pattern each track plays: the one in hand, or the song's scene's (4: silent in it) */
-    uint8_t song[K_SCENES][K_TRACKS], song_on, song_end, song_first;   /* the song playing (KApp.song_play): its scenes, a bar each */
-    int scene, scene_last;         /* the scene playing, the last one that sounds (0..K_SCENES-1) */
+    uint8_t pat_next[K_TRACKS], pat_done[K_TRACKS];   /* a pattern asked for (KApp.pat_next) and the one taken at the bar (+ 1), until the app has it */
+    uint8_t play_pat[K_TRACKS];    /* the pattern each track plays: the one in hand, or a scene's (4: it rests) */
+    /* scenes and the chain (kreisel_scene.c): the main loop's k_audio_sync hands them over, the render takes them at a bar,
+     * k_audio_song_follow tells the app (on the FM-1 the render is the audio interrupt: sync and follow run with it held off) */
+    uint8_t scene_wait;            /* a scene launched (KApp.scene_next + 1): taken at the next bar, every track; 0 none */
+    uint8_t scene_cells[K_TRACKS]; /* its cells (KApp.scene) */
+    uint8_t scene_gen;             /* counts the scenes begun at a bar (a launch, a chain's entry): the app follows (KApp.scene_seen) */
+    int8_t scene_on;               /* the last begun */
+    uint16_t scene_from;           /* the bar it began on (bar_n) */
+    uint16_t bar_n;                /* the bars begun since PLAY */
+    KChainEntry chain[K_CHAIN];    /* the chain playing (KApp.chain_play), and the scenes it names */
+    uint8_t scenes[K_SCENES][K_TRACKS];
+    uint8_t chain_on, chain_end, chain_first, chain_loop, chain_left;   /* playing; past its end (stopped); its first bar yet to come;
+                                                                         * Loop; the bars left of the entry */
+    int chain_pos;                 /* the entry playing */
     uint16_t lane_on[K_TRACKS][4][K_LANES];   /* a drum track's lanes, each pattern's (k_lanes) */
     int16_t lane_p[K_TRACKS][K_LANES][K_LANE_VALS];  /* a drum lane: piece, tune, tone, decay, level; attack, pitch depth, pitch time, click; pan.
                                                 * An outside drum's track: each lane's own values of the drum (k_lane_val, k_plugin_lane_params) */
@@ -93,7 +131,11 @@ typedef struct {
     uint32_t arp_step[K_TRACKS], arp_rng[K_TRACKS], arp_walk[K_TRACKS], arp_order;
     uint16_t arp_ext_acc[K_TRACKS];
     uint8_t arp_mode[K_TRACKS], arp_rate[K_TRACKS], arp_oct[K_TRACKS], arp_gate[K_TRACKS];
+    uint8_t lane_mute[K_TRACKS];      /* a drum track's lanes muted (KApp.lane_mute): their steps not played */
+    uint8_t arp_hold[K_TRACKS];       /* ARP's Hold: keys let go keep sounding (arp_hold_drop lets them go) */
     uint8_t arp_pending[K_TRACKS], arp_voice_mask[K_TRACKS];
+    uint16_t scl_mask[K_TRACKS];        /* SCL's QNT Seq / Seq+T: the scale the steps snap to (0: they play as written), its root and TRN */
+    int8_t scl_root[K_TRACKS], scl_trn[K_TRACKS];
     uint8_t mo_arp[K_TRACKS][K_AUDIO_VOICES];   /* MIDI out: the arp's note sent from each voice, + 1 (0: none), off when the voice lets go */
 
     /* --- the host (kreisel_audio.c) --- */
@@ -103,30 +145,37 @@ typedef struct {
     uint16_t gain_l[K_TRACKS], gain_r[K_TRACKS];   /* level * pan, Q12 */
     uint16_t gain_m[K_TRACKS];                      /* the fader alone (Q12): the sends take it */
     uint16_t send_q12[K_TRACKS][2];                 /* B1, B2 a track (Q12, 0 .. unity) */
-    int32_t bus_ret_q12[2], bus_tone_q15[2], bus_lp[2];   /* the buses' RTN (Q12, 4096 unity: the fader's dB, kreisel_level.h), TONE, its low-pass */
+    int32_t bus_ret_q12[2], bus_tone_q15[2], bus_lp[2];   /* the buses' RTN (Q12, 4096 unity: the fader's dB, kreisel_level.h), TONE, its low-pass (Q24) */
     uint8_t bus_ret_v[2], bus_set;   /* the RTN faders the returns were made from, and which are made */
     uint8_t gains_set;   /* the tracks whose gain_l / gain_r are made (k_audio_sync makes them again only when the fader or pan moves) */
     uint8_t master_out;   /* 1: MASTER is the platform's, after the render (k_audio_master_outside); the render stays at full level */
     uint16_t master_q12;
+    int32_t gcur_l[K_TRACKS], gcur_r[K_TRACKS];   /* the gains the mixer reached at the last block's end (Q12; -1: none yet): a moved fader
+                                                 * or pan ramps from there across the next block, not in a step */
+    int32_t mcur;                     /* MASTER's the same (-1: none yet) */
     uint64_t rel_at[K_TRACKS][K_AUDIO_VOICES];     /* frame at which a sequenced note is released (~0: a held key) */
     KDrumVoice drum[K_DRUM_POOL];
     int16_t bend[K_TRACKS];           /* the tracks' pitch bend (KApp.bend, k_audio_sync): 1/4096 semitone */
     int32_t tune16, tune_fine;        /* the rate's pitch correction (1/16 semitone, 1/4096) */
     int64_t dc[2];                    /* the output DC blocker: 4096 x the DC of each side (dc_block) */
     uint32_t lim_red;                 /* the master limiter's reduction, Q16 (0: none; 65536 - its gain) */
+    uint32_t lim_fast, lim_slow;      /* its two followers' reductions, Q16 (limit_block: the gain is the lower of the two) */
     volatile uint16_t pk_trk[K_TRACKS], pk_out[2];   /* the tracks' peaks after their faders, and the output's: k_audio_take_peaks */
     uint8_t metro, count_left, click_kind;   /* the settings' Metronome while REC; the steps of a bar still counted in (0: none); its Sound */
     uint32_t click_ph, click_inc;     /* the metronome's click: a sine, falling (into the output only, never MIDI out) */
     int32_t click_env;
     uint32_t bpos;                    /* next sample of the block buffer (K_AUDIO_BLOCK: empty) */
-    int16_t bl[K_AUDIO_BLOCK], br[K_AUDIO_BLOCK];  /* the rendered block, Q15 */
+    int32_t bl[K_AUDIO_BLOCK], br[K_AUDIO_BLOCK];  /* the rendered block, Q22 (the output word: full scale 32767 << 7) */
+    uint32_t dith;                    /* the output's TPDF dither (xorshift32 from a fixed seed: k_audio_init, so a test hears the same) */
     /* MIDI out of the sequencer (k_audio_midi_pop): the render writes, the main loop reads */
     uint8_t mo_on;                    /* someone listens (k_audio_sync: k_io_sending) */
     volatile uint8_t mo_w, mo_r;
     uint32_t mo_q[32];                /* status | d1 << 8 | d2 << 16 */
     struct { uint8_t t, note, left; } mo_hold[16];   /* notes sent and sounding: steps to their off (0: free) */
     uint8_t mo_run;                   /* Start sent, Stop not yet (the transport's own clock, not an external one) */
+    uint8_t mo_cont;                  /* the run began with Continue (HOME + PLAY): 0xFB instead of Start */
     int64_t mo_clk_q16;               /* frames to the next clock (F8, 24 a quarter), Q16 */
+    KLiveSound lv;                    /* Live FX (kreisel_live_dsp.h): what plays, the sequence's and the sound's state */
 } KAudio;
 
 void k_audio_init(KAudio *audio, uint32_t sample_rate);
@@ -151,15 +200,16 @@ void k_audio_note(KAudio *audio, int track, int note, int velocity, int on);
 /* the scope: the track in hand's sound (after its engine and inserts), n points (64 at most) from a rising zero crossing; how many */
 int k_audio_scope(int8_t *dst, int n);
 /* Fill interleaved stereo float32 (-1..1), independent of SDL and independent of buffer length. */
-/* the song (KApp.song_play) after a render: the scene playing and its patterns into the app (the screen follows them); at the end
- * of its last scene the transport stops. The platform calls it where it takes the playhead (audio.current_step) */
+/* after a render: the patterns and the scene taken at a bar into the app (the screen follows them), the chain's entry playing, the
+ * bars played (Take); at the end of the chain (Stop) the transport stops. The platform calls it where it takes the playhead
+ * (audio.current_step), with the render held off */
 void k_audio_song_follow(const KAudio *audio, KApp *app);
 void k_audio_sys_voices(int n);   /* the voices of all the tracks together (K_SYS_VOICES at the start): past it the oldest gives way */
 int k_audio_voices_on(void);      /* the voices sounding now, every track's */
 void k_audio_render(KAudio *audio, float *stereo, size_t frames);
-/* The same without float: interleaved stereo int32, 24-bit LEFT-justified as the FM-1's I2S wants it: the 16-bit sample
- * << 7, so full scale is 2^22 (-6 dBFS, as Felucca's OUT_SCALE) and the sample is the output word as it is. Use this one on a
- * device with no FPU. */
+/* The same without float: interleaved stereo int32, 24-bit LEFT-justified as the FM-1's I2S wants it: full scale is 2^22
+ * (32767 << 7: -6 dBFS, as Felucca's OUT_SCALE) and the sample is the output word as it is, all 22 bits used (the mix runs in
+ * Q24 to the end, then TPDF dither; until 2026-11-21 it was a 16-bit sample << 7). Use this one on a device with no FPU. */
 void k_audio_render_s32(KAudio *audio, int32_t *stereo, size_t frames);
 /* MASTER outside the render (on: 1): the render stays at full level (the limiter's ceiling) and the platform scales its own output
  * by k_audio_master_q12 (0 .. 4096, the audio taper), so a second output (the FM-1's USB audio) keeps its level whatever the
@@ -175,10 +225,21 @@ int k_audio_voice_cap_now(void);
 /* the arp's last note on track t (its pitch, -1: no arp) and how many notes it has played: the platform hands them to the screen
  * (k_arp_note) */
 int k_audio_arp_last(const KAudio *a, int t, uint32_t *count);
+#define K_FORMANT_UID K_UID('K', 'F', 'M', 'T')   /* the Formant: a sung vowel, built in on every device (2026-11-21); not a file's: K_UID_SAMPLED leaves it out */
+typedef struct { int32_t vowel, f[3], bw[3], g[3], amp; } KFormantState;   /* the vowel (0 .. 127 << 8), formants (Hz, Hz, Q15), loudness Q15 */
+int k_audio_formant_state(int t, KFormantState *st);   /* the Formant's screen: track t's last voice; how many sound */
+void k_formant_shape(int32_t vowel, int32_t shift_st, int32_t res, KFormantState *st);   /* the same with no voice (from the values) */
 #if K_WITH_SAMPLES   /* the Sampler (Linux and macOS: never the FM-1's build) */
 #include "kreisel_plugin.h"
 extern const KPlugin K_SAMPLER_PLUGIN;          /* registered by the platform at start (k_plugin_register_host) */
 #define K_SAMPLER_UID K_UID('K', 'S', 'M', 'P')
+extern const KPlugin K_GRANULAR_PLUGIN;         /* the same: grains of the track's sample (2026-11-20) */
+#define K_GRANULAR_UID K_UID('K', 'G', 'R', 'N')
+extern const KPlugin K_SF2_PLUGIN;              /* the same: a preset of the track's .sf2 (2026-11-20) */
+#define K_SF2_UID K_UID('K', 'S', 'F', '2')
+#define K_UID_SAMPLED(u) ((u) == K_SAMPLER_UID || (u) == K_GRANULAR_UID || (u) == K_SF2_UID)   /* an engine that plays the track's file */
+int k_audio_granular_heads(int t, uint32_t *at, int max);
+int k_audio_track_notes(int t, uint8_t *notes, int max);
 /* where track t's sounding voices are in its sample (frames), for the UI's playheads (read without the lock: a picture only) */
 int k_audio_sampler_heads(int t, uint32_t *at, int max);
 #endif

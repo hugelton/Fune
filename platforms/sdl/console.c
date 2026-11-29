@@ -4,7 +4,7 @@
  * The SDL builds' console (console.h): the FM-1's commands for driving the app, over a TCP port on 127.0.0.1. */
 #include "console.h"
 #include "kreisel_save.h"
-#include "kreisel_demo.h"
+#include "kreisel_song.h"
 #include "kreisel_version.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -26,6 +26,8 @@ void sdl_console_close(void) {}
 static int lfd = -1, cfd = -1;
 static char line[128];
 static size_t len;
+static uint8_t up[K_SAVE_BUF];   /* a song file on its way in (songput, songdata, songload) */
+static size_t up_len, up_n;
 
 int sdl_console_open(int port)
 {
@@ -103,8 +105,8 @@ static void run(KApp *a, const KAudio *au, const char *p, uint32_t ms)
     int x, y, i;
     if (!w) return;
     if (!strcmp(w, "stat")) {
-        snprintf(out, sizeof out, "page=%d:%s track=%d playing=%d step=%d scene=%d bpm=%d", (int)a->page, k_page_name(a->page),
-                 a->track + 1, a->playing, a->step, au && au->song_on ? au->scene + 1 : 0, a->bpm);
+        snprintf(out, sizeof out, "page=%d:%s track=%d playing=%d step=%d scene=%d bpm=%d engine=%d", (int)a->page, k_page_name(a->page),
+                 a->track + 1, a->playing, a->step, a->scene_now + 1, a->bpm, a->sound[a->track]);
         reply(out);
     } else if (!strcmp(w, "ver")) {
         reply("ver " KREISEL_VERSION);
@@ -123,9 +125,25 @@ static void run(KApp *a, const KAudio *au, const char *p, uint32_t ms)
         if (k_save_load(a, x - 1)) { reply("err load"); return; }
         snprintf(out, sizeof out, "ok slot=%d", x);
         reply(out);
-    } else if (!strcmp(w, "demo")) {
-        if (k_demo_load(a)) { reply("err demo"); return; }
-        snprintf(out, sizeof out, "ok demo=%s", k_demo_name);
+    } else if (!strcmp(w, "songput")) {   /* songput N / songdata HEX / songload: a song file from the computer, as the FM-1's */
+        if (!num(&p, &x) || x < 16 || x > (int)sizeof up) { reply("err songput size"); return; }
+        up_len = (size_t)x; up_n = 0;
+        reply("ok");
+    } else if (!strcmp(w, "songdata")) {
+        size_t got = 0;
+        while (*p == ' ') p++;
+        while (p[0] && p[1] && up_n < up_len && isxdigit((unsigned char)p[0]) && isxdigit((unsigned char)p[1])) {
+            char h[3] = {p[0], p[1], 0};
+            up[up_n++] = (uint8_t)strtol(h, NULL, 16); p += 2; got++;
+        }
+        if (!got) { reply("err songdata"); return; }
+        snprintf(out, sizeof out, "ok n=%d", (int)up_n);
+        reply(out);
+    } else if (!strcmp(w, "songload")) {   /* (refused: the app as it was) */
+        const int rc = up_len && up_n == up_len ? k_song_load(a, up, up_n) : -100;
+        up_len = up_n = 0;
+        if (rc) { snprintf(out, sizeof out, "err songload %d", rc); reply(out); return; }
+        snprintf(out, sizeof out, "ok name=%s", a->song_name);
         reply(out);
     } else if (!strcmp(w, "page")) {
         const char *q = p;
@@ -170,7 +188,7 @@ static void run(KApp *a, const KAudio *au, const char *p, uint32_t ms)
         if (e == 0) act(a, K_ACT_SELECT_DELTA, x, 0, ms);
         else if (e == 1) act(a, K_ACT_TYPE_DELTA, x, 0, ms);
         else if (e == 6) act(a, K_ACT_SOUND_DELTA, x, 0, ms);
-        else act(a, K_ACT_PARAM_DELTA, e - 2, x * 2, ms);   /* (a detent as the FM-1's: two steps) */
+        else act(a, K_ACT_KNOB_TURN, e - 2, x, ms);   /* (detents, as the FM-1's) */
         reply("ok");
     } else if (!strcmp(w, "note")) {
         if (!num(&p, &x) || !num(&p, &y) || x < 0 || x > 127 || y < 0 || y > 127) { reply("err note N VEL"); return; }
@@ -182,7 +200,7 @@ static void run(KApp *a, const KAudio *au, const char *p, uint32_t ms)
         act(a, K_ACT_KEY, x, !strcmp(d, "down"), ms);
         reply("ok");
     } else {
-        reply("err stat ver slots load demo page track play btn knob note key");
+        reply("err stat ver slots load songput songdata songload page track play btn knob note key");
     }
 }
 

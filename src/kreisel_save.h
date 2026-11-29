@@ -25,7 +25,8 @@
 #define K_SAVE_BUF (896 * K_TRACKS)   /* >= k_song_max_size() and k_preset_max_size(): checked by k_store_set (3584 at four tracks: a song slot on the FM-1 holds 3584) */
 #endif
 enum { K_STORE_SONG, K_STORE_PRESET };
-enum { K_SAVE_NONE, K_SAVE_LOAD, K_SAVE_SAVE, K_SAVE_NAME, K_SAVE_ERASE, K_SAVE_SURE };   /* SURE: ERASE asked once, OCT+ again erases */
+enum { K_SAVE_NONE, K_SAVE_LOAD, K_SAVE_SAVE, K_SAVE_NAME, K_SAVE_ERASE, K_SAVE_SURE, K_SAVE_LOAD_SURE };   /* SURE: ERASE asked once (a dialog), SAVE erases;
+                                                 * LOAD_SURE: the song changed since kept, Load asked once more (a dialog) */
 
 typedef struct {
     long (*read)(void *ctx, int kind, int slot, uint8_t *buf, size_t cap);        /* its bytes; 0 empty; < 0 an error */
@@ -63,11 +64,17 @@ int k_save_put(KApp *app, int kind, int slot, const uint8_t *buf, size_t n);
  * in hand with its engine; 0, else K_SONG_ERR_* and nothing changed */
 int k_save_open_file(KApp *app, const uint8_t *buf, size_t n);
 
+/* every tick (k_tick): a save waiting for the transport to stop written once it has (K2); the song looked at for a change since it
+ * was loaded or saved (KApp.song_changed, K3) */
+void k_save_tick(KApp *app, uint32_t ms);
 void k_save_open(KApp *app);                  /* SAVE: open on SONG, or turn the side */
 int k_save_dispatch(KApp *app, KAction action);   /* the overlay's input; 1 when it took the action */
 int k_save_quick(KApp *app, KAction action);  /* SAVE on a synth page over the user preset in hand: asks, then overwrites; 1 when it took the action */
 const char *k_save_act_name(int act);         /* "Load" "Save" "Name" "Erase" */
 int k_save_menu_row(int full, int i);         /* the SAVE menu's row i: LOAD SAVE NAME ERASE (full: a slot with something in it), else SAVE alone */
 const char *k_save_charset(void);             /* the NAME screen's letters, in turning order */
+/* a keyboard on the NAME screen (not the FM-1's build): ch typed where the cursor is (a letter in capitals), the cursor on;
+ * '\b' the letter before it out. 1 taken (the screen open), 0 not open */
+int k_name_type(KApp *app, int ch);
 
 #endif

@@ -54,11 +54,9 @@ typedef struct {
 } KDeviceCaps;
 
 #define K_EFFECT_PLUGIN_SLOTS 8
-#define K_PLUGIN_SLOTS 8                               /* outside plugins the registry holds beside the built-in engines (KApp.eng_mem: + 8) */
-#define K_ENGINE_MAX (K_ENGINE_COUNT + K_PLUGIN_SLOTS)  /* (K_ENGINE_COUNT: the built-in ones, first, in a fixed order) */
+/* K_PLUGIN_SLOTS (the synth plugins' slots) and K_ENGINE_MAX: kreisel_engine.h, a device's count from its target file */
 /* (the host's) the built-in engines' records, first in the registry: kreisel_audio.c, beside their DSP */
 extern const KPlugin K_BUILTIN_PLUGINS[K_ENGINE_COUNT];
-_Static_assert(K_PLUGIN_SLOTS == 8, "KApp.eng_mem holds K_ENGINE_COUNT + 8 engines");
 
 /* What registering can say (k_plugin_register): an index >= 0, or one of these */
 enum {
@@ -82,6 +80,7 @@ int k_plugin_lane_note(int index, int lane);      /* the note a synth that is a 
  * any other engine (the built-in DRUM keeps its lanes its own way) */
 int k_plugin_lane_params(int index);                         /* the engines a track can have: the built-in ones, then the registered */
 const KPlugin *k_plugin_at(int index);            /* the plugin at an index; out of range: the first (never 0) */
+int k_plugin_part_voices(int index, const void *part);   /* (interface 1.9) the voices an engine lets this part play now, 0: all */
 int k_plugin_register(const KPlugin *plugin);     /* checks it and adds it; its index, or a K_PLUG_E_* */
 #if K_WITH_SAMPLES
 int k_plugin_register_host(const KPlugin *plugin);   /* the host's own engine of some builds only (the Sampler): Hügelton's id */

@@ -142,7 +142,7 @@ int panel_wheel(KApp *a, int x, int y, int dy, int fine, uint32_t ms)
     case KN_SELECT: send(a, K_ACT_SELECT_DELTA, d, 0, ms); break;   /* SELECT: the cursor; HOME held: the track */
     case KN_PRESETS: send(a, K_ACT_SOUND_DELTA, d, 0, ms); break;   /* PRESETS: the user presets */
     case KN_ALGO: send(a, K_ACT_TYPE_DELTA, d, 0, ms); break;       /* ALGORITHM: the engine, or the effect in hand on FX */
-    default: send(a, K_ACT_PARAM_DELTA, ctl[i].id - KN_K1, d * step, ms); break;
+    default: send(a, fine ? K_ACT_PARAM_DELTA : K_ACT_KNOB_TURN, ctl[i].id - KN_K1, d, ms); break;   /* (fine: one; else the core's speed) */
     }
     return 1;
 }
