@@ -10,6 +10,8 @@ A small music studio for multiple platforms
 
 **Install on an FM-1**: the [web installer](https://hugelton.com/fune/install/) (Chrome or Edge on a computer, over USB).
 **macOS and the Cardputer Zero**: the [latest release](https://github.com/hugelton/Fune/releases/latest).
+**In a browser**: [hugelton.com/fune/app](https://hugelton.com/fune/app/); with Chrome or Edge it links with an FM-1 over USB
+(the song kept in step, plugins installed from the Library).
 
 | Platform | Status |
 | --- | --- |
@@ -17,7 +19,7 @@ A small music studio for multiple platforms
 | M-VAVE SMK-37 Pro / Elite | Alpha |
 | macOS | Alpha |
 | Linux (desktop) | Planned |
-| Web (desktop, tablet) | Planned |
+| Web (desktop, tablet) | Alpha: [open it in the browser](https://hugelton.com/fune/app/) |
 | M5Stack Cardputer Zero | Alpha |
 | H700 handhelds (PortMaster) | Planned |
 

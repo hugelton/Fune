@@ -15,8 +15,8 @@ export const CATALOG = {
   // published: the plugins repository's catalog/ (raw.githubusercontent.com serves it with CORS; GitHub Pages would do the same:
   // https://hugelton.github.io/fune-plugins/catalog/). On this machine (serve.py): catalog/, the local build. ?catalog=URL overrides.
   url: new URLSearchParams(location.search).get("catalog") || (LOCAL ? "catalog/" : "https://raw.githubusercontent.com/hugelton/fune-plugins/main/catalog/"),
-  // the public half of the signing key (base64 SPKI DER: tools/catalog.py prints it). Empty until the catalog is first published.
-  keys: [],
+  // the public half of the signing key (base64 SPKI DER; the private half stays with the owner, outside every repository)
+  keys: ["MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEjXK35o7uMcKrlxapAWHVVm6dwEWcnCYdT7mQBAtStB81e3D5p0itnKdOIdzosVZiUOcAmrFp8oBsHsgSBLda2Q=="],
   // on this machine only: the catalog's own dev-public-key.txt (catalog.py --dev-key-file) is trusted too, for testing
   devKey: LOCAL,
 };

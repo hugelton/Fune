@@ -113,7 +113,8 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.ser
   document.getElementById('rail').classList.toggle('desk', DESK);
   let U = { w: 0, h: 0, s: 1 };
   function measure() {
-    const st = document.getElementById('stage').getBoundingClientRect(), W = st.width, H = st.height, dpr = window.devicePixelRatio || 1;
+    const st = document.getElementById('stage').getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    const W = st.width || window.innerWidth || UW, H = st.height || window.innerHeight || UH;   // (a page opened with no size yet, hidden or prerendered: drawn at the window's, or the units', until the resize)
     const k = Math.min(W / UW, H / UH);   // (fitted to the height; a wider window: more units across, no bars at the sides)
     const w = Math.max(UW, Math.floor(W / k));
     const s = Math.max(1, Math.min(4, Math.ceil(dpr * k - 0.05)));
