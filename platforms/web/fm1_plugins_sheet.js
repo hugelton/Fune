@@ -238,8 +238,10 @@ async function connect(gesture) {
     try {
       const known = await navigator.serial.getPorts();
       if (known.length === 1) port = known[0];
-      if (!port && gesture) port = await navigator.serial.requestPort({});
-    } catch (e) { /* the picker closed */ }
+      if (!port && gesture) port = window.funePickPort ? await window.funePickPort() : await navigator.serial.requestPort({});
+    } catch (e) {   /* the picker closed; or none can be shown here (the page's funePickPort) */
+      if (e.code === "nopicker") { S.conn = "none"; S.fail = { code: "nopicker", reply: "This browser cannot reach USB: open Fune in Chrome or Edge" }; render(); return; }
+    }
     if (!port) { S.conn = "none"; render(); return; }
     try { S.io = await P.consoleIo(port); S.via = "own"; S.conn = "own"; } catch (e) { S.conn = "none"; S.fail = { code: "port", reply: e.message }; render(); return; }
   }
