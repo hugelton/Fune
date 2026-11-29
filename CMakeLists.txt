@@ -593,12 +593,12 @@ if(KREISEL_BUILD_SDL)
 endif()
 
 # The tests check with assert(), some around a call that must run (assert(ui_draw_init(...))): kept on in every build type, a
-# Release build's NDEBUG notwithstanding (there the call was dropped and the test crashed on what it had not set up)
-foreach(t kreisel_core_test kreisel_math_test kreisel_plugin_test kreisel_audio_test kreisel_arp_test kreisel_phase_env_test
-          kreisel_fx_test kreisel_fx_golden_test kreisel_fx_third_test kreisel_fx_long_delay_test kreisel_clock_test kreisel_song_test kreisel_play_test kreisel_seqtool_test kreisel_save_test kreisel_kikubari_test kreisel_dialogs_test kreisel_sample_test kreisel_sampler_test kreisel_ui_test
-          rtpmidi_test mdns_test kreisel_panel_test kreisel_plugin_ui_test
-          kreisel_sdk_example_test kreisel_plugin_image_test kreisel_ens_vec_plugin_test kreisel_macro_voices_test)
-  if(TARGET ${t})
+# Release build's NDEBUG notwithstanding (there the call was dropped and the test crashed on what it had not set up). Every
+# executable whose name ends in _test, so a new test cannot be left out (browse, sf2 and plug_list were)
+get_property(k_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(t ${k_targets})
+  get_target_property(k_type ${t} TYPE)
+  if(k_type STREQUAL "EXECUTABLE" AND t MATCHES "_test$")
     target_compile_options(${t} PRIVATE -UNDEBUG)
   endif()
 endforeach()

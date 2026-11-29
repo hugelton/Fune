@@ -46,6 +46,7 @@ A small music studio for multiple platforms
 ## Build
 
 ```bash
+git clone --recursive https://github.com/hugelton/Fune.git && cd Fune   # (or: git submodule update --init)
 cmake -S . -B build && cmake --build build -j8
 ctest --test-dir build
 open build/Fune.app      # macOS; ./build/kreisel elsewhere
