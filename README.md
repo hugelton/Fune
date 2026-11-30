@@ -12,6 +12,7 @@ A small music studio for multiple platforms
 **macOS and the Cardputer Zero**: the [latest release](https://github.com/hugelton/Fune/releases/latest).
 **In a browser**: [hugelton.com/fune/app](https://hugelton.com/fune/app/); with Chrome or Edge it links with an FM-1 over USB
 (the song kept in step, plugins installed from the Library).
+**How to use it**: the [user's guide](https://github.com/hugelton/Fune/wiki), with pictures of every screen.
 
 | Platform | Status |
 | --- | --- |
