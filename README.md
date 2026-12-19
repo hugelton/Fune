@@ -2,7 +2,7 @@
 
 A small music studio for multiple platforms
 
-Fune is the official successor to [Felucca](https://github.com/hugelton/Felucca), the custom firmware for the
+Fune is Hügelton's successor to [Felucca](https://github.com/hugelton/Felucca), the custom firmware for the
 M-VAVE FM-1. It also runs on the other platforms in the table below.
 
 <a href="https://hugelton.itch.io/fune"><img src="docs/images/itch-badge.svg" alt="Available on itch.io" height="40"></a>
@@ -32,9 +32,10 @@ M-VAVE FM-1. It also runs on the other platforms in the table below.
 ## Coming from Felucca?
 
 - Fune is a separate project: a small music studio for multiple platforms, not a new version of the Felucca firmware.
-- Fune is not compatible with Felucca: songs, presets and plugins do not carry over.
-- [Felucca 1.x](https://github.com/hugelton/Felucca) stays available as Legacy, from the [Felucca web installer](https://hugelton.github.io/Felucca/).
-- To go back from Fune, install M-VAVE's official firmware with their updater.
+- Fune is currently not compatible with Felucca: songs, presets and plugins do not currently carry over.
+- **Before switching to Fune**, save a full backup of your Felucca work with the [Felucca web editor](https://hugelton.github.io/Felucca/webapp/editor/) (BACKUP > Save).
+- [Felucca 1.x](https://github.com/hugelton/Felucca) stays available as Legacy (bug fixes as needed), from the [Felucca web installer](https://hugelton.github.io/Felucca/).
+- **To return to Felucca**: put M-VAVE's official firmware back with their updater, then install Felucca 1.x with the [Felucca web installer](https://hugelton.github.io/Felucca/). Restore the backup from the Felucca web editor (BACKUP > Restore).
 
 ## Features
 
@@ -55,7 +56,7 @@ M-VAVE FM-1. It also runs on the other platforms in the table below.
 
 - Fune runs only with M-VAVE's own (stock) bootloader. On a modified bootloader it refuses to write anything.
 - It has been tested on FM-1 units with the earlier flash chip only; units with the newer chip should work but are untested.
-- Fune is not compatible with Felucca or the custom firmwares derived from it: songs, presets and plugins do not carry over.
+- Fune is currently not compatible with Felucca or the custom firmwares derived from it: songs, presets and plugins do not currently carry over.
 - To go back, install M-VAVE's official firmware with their updater.
 
 ## Build
