@@ -2,6 +2,9 @@
 
 A small music studio for multiple platforms
 
+Fune is the official successor to [Felucca](https://github.com/hugelton/Felucca), the custom firmware for the
+M-VAVE FM-1. It also runs on the other platforms in the table below.
+
 <a href="https://hugelton.itch.io/fune"><img src="docs/images/itch-badge.svg" alt="Available on itch.io" height="40"></a>
 
 ![Fune on the M-VAVE FM-1 and the M5Stack Cardputer Zero](docs/images/screens.png)
@@ -25,6 +28,13 @@ A small music studio for multiple platforms
 | H700 handhelds (PortMaster) | Planned |
 | M5Stack CoreS3 (ESP32-S3) | Tested, an older version: [branch esp32-s3](https://github.com/hugelton/Fune/tree/esp32-s3) |
 | ESP32-P4 | Planned |
+
+## Coming from Felucca?
+
+- Fune is a separate project: a small music studio for multiple platforms, not a new version of the Felucca firmware.
+- Fune is not compatible with Felucca: songs, presets and plugins do not carry over.
+- [Felucca 1.x](https://github.com/hugelton/Felucca) stays available as Legacy, from the [Felucca web installer](https://hugelton.github.io/Felucca/).
+- To go back from Fune, install M-VAVE's official firmware with their updater.
 
 ## Features
 
