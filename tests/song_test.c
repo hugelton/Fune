@@ -329,25 +329,45 @@ int main(void)
         same_song(&a8, &b8);
     }
 #if K_TRACKS < 8
-    {   /* a song saved by a device of more tracks opens with its first tracks (a smaller one's: above) */
-        static uint8_t w3[8192];
-        KApp a9, b9;
-        size_t n9, at;
+    {   /* a song of more tracks opens; the tracks this device does not play are kept and written back, and one can be dropped */
+        static uint8_t w3[8192], w4[8192];
+        KApp a9, b9, c9;
+        size_t n9, n4, at, tk, extra;
         k_init(&a9);
+        a9.bpm = 111;
+        k_roll_add(&a9, 0, 0, 0, 60, 4, 100);
         n9 = k_song_save(&a9, w3, sizeof w3);
         at = find_chunk(w3, n9, "GLOB", -1);
         assert(at && w3[at + 4] >= 6 && w3[at + 6 + 5] == K_TRACKS);
         w3[at + 6 + 5] = K_TRACKS + 1;
+        w3[at + 6 + 3] |= (uint8_t)(1u << K_TRACKS);   /* the kept track muted */
         refix(w3, n9);
         k_init(&b9); b9.bpm = 99;
-        assert(k_song_load(&b9, w3, n9) == K_SONG_OK && b9.bpm == a9.bpm);
-        {   /* a track past this device's (a TRAK chunk of track K_TRACKS): left out, the rest loaded */
-            size_t tk = find_chunk(w3, n9, "TRAK", -1);
+        assert(k_song_load(&b9, w3, n9) == K_SONG_OK && b9.bpm == 111 && k_park_has(&b9, K_TRACKS) && k_park_count(&b9) == 1);
+        n4 = k_song_save(&b9, w4, sizeof w4);
+        assert(n4 > 0);
+        at = find_chunk(w4, n4, "GLOB", -1);
+        assert(at && w4[at + 6 + 5] == K_TRACKS + 1 && (w4[at + 6 + 3] & (1u << K_TRACKS)));
+        {   /* a track past this device's: its TRAK is kept, the tracks this device plays stay */
+            tk = find_chunk(w3, n9, "TRAK", 0);
             assert(tk);
-            w3[tk + 6] = K_TRACKS;
-            refix(w3, n9);
+            extra = 6 + ((size_t)w3[tk + 4] | (size_t)w3[tk + 5] << 8);
+            assert(n9 + extra <= sizeof w3);
+            memcpy(w3 + n9 - 2, w3 + tk, extra);   /* the copy goes before the CRC */
+            w3[n9 - 2 + 6] = K_TRACKS;
+            n9 = refix(w3, n9 + extra);
             k_init(&b9);
-            assert(k_song_load(&b9, w3, n9) == K_SONG_OK && b9.bpm == a9.bpm);
+            assert(k_song_load(&b9, w3, n9) == K_SONG_OK && b9.bpm == 111 && k_park_has(&b9, K_TRACKS));
+            assert(b9.roll[0][0].len == 4 && b9.roll[0][0].note == 60);   /* track 1 still plays */
+            n4 = k_song_save(&b9, w4, sizeof w4);
+            assert(n4 && find_chunk(w4, n4, "TRAK", K_TRACKS));
+            k_init(&c9);
+            assert(k_song_load(&c9, w4, n4) == K_SONG_OK && k_park_has(&c9, K_TRACKS) && c9.roll[0][0].note == 60);
+            assert(k_park_kill(&c9, K_TRACKS) && !k_park_count(&c9));
+            n4 = k_song_save(&c9, w4, sizeof w4);
+            assert(n4 && !find_chunk(w4, n4, "TRAK", K_TRACKS));
+            at = find_chunk(w4, n4, "GLOB", -1);
+            assert(at && w4[at + 6 + 5] == K_TRACKS);
         }
     }
 #endif

@@ -741,6 +741,9 @@ void k_init(KApp *a) {
 #endif
     a->group_held=-1;
     memset(a->scene,K_SCENE_FREE,sizeof a->scene);a->scene_now=a->scene_next=-1;   /* no scene, an empty chain (memset: its end at 0) */
+#if K_TRACKS < K_PARK_TRACKS
+    memset(a->park_scene,K_SCENE_FREE,sizeof a->park_scene);   /* (memset above left them 0, a pattern) */
+#endif
     a->undo_t=-1;a->tool_rng=0x2545F491u;k_tools_init(a);
     a->hold_step=-1;a->hold_to=-1;a->lock_page=K_PAGE_SOUND;   /* (no step held; the held cards: SOUND's first row) */
     for(t=0;t<K_TRACKS;t++) {
