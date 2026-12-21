@@ -72,7 +72,7 @@ static void randomize(KApp *a)
         for (l = 0; l < K_LANES; l++) { a->lane_on[t][l] = (uint16_t)rnd(); for (i = 0; i < 5; i++) a->lane_p[t][l][i] = rr(0, i ? 127 : K_DRUM_PIECES - 1); }
         for (p = 0; p < K_PAGE_COUNT; p++) {
             const KParamDesc *d = (p == K_PAGE_LFO || p == K_PAGE_ARP || p == K_PAGE_SCL || p == K_PAGE_LFO2 || p == K_PAGE_MOD || p == K_PAGE_VOICE || p == K_PAGE_CHORD) ? k_page_desc((KPage)p) : 0;
-            if (K_IS_HOME(p) || p == K_PAGE_EDIT || p == K_PAGE_STEP || p == K_PAGE_DRUM || p == K_PAGE_ROLL || p == K_PAGE_SONG || p == K_PAGE_CLOCK || p == K_PAGE_SOUND) continue;
+            if (K_IS_HOME(p) || p == K_PAGE_EDIT || p == K_PAGE_STEP || p == K_PAGE_DRUM || p == K_PAGE_ROLL || p == K_PAGE_SONG || p == K_PAGE_CLOCK || p == K_PAGE_SOUND || p == K_PAGE_MOTION) continue;   /* MOTION's cards are the row in hand, not saved values */
             for (i = 0; i < (p == K_PAGE_ENV1 || p == K_PAGE_ENV2 ? 4 : k_param_count((KPage)p)); i++)
                 a->params[t][p][i] = d ? k_param_clamp(&d[i], rr(d[i].min, d[i].max)) : (p == K_PAGE_FX && i % 4 == 0) ? rr(0, K_FX_TYPES - 1) : rr(0, 100);
         }
@@ -189,7 +189,7 @@ int main(void)
             }
             if (k_is_drum(&a, t)) assert(!memcmp(c.lane_on[t], a.lane_on[t], sizeof a.lane_on[t]) && (a.plug_lane_uid[t] || !memcmp(c.lane_p[t], a.lane_p[t], sizeof a.lane_p[t])));
             for (p = 0; p < K_PAGE_COUNT; p++) {
-                if (K_IS_HOME(p) || p == K_PAGE_EDIT || p == K_PAGE_STEP || p == K_PAGE_DRUM || p == K_PAGE_ROLL || p == K_PAGE_SONG || p == K_PAGE_CLOCK || p == K_PAGE_SOUND) continue;
+                if (K_IS_HOME(p) || p == K_PAGE_EDIT || p == K_PAGE_STEP || p == K_PAGE_DRUM || p == K_PAGE_ROLL || p == K_PAGE_SONG || p == K_PAGE_CLOCK || p == K_PAGE_SOUND || p == K_PAGE_MOTION) continue;
                 assert(!memcmp(c.params[t][p], a.params[t][p], sizeof(int) * (size_t)(p == K_PAGE_ENV1 || p == K_PAGE_ENV2 ? 4 : k_param_count((KPage)p))));   /* (ENV 1, 2 keep their own four) */
             }
         }
