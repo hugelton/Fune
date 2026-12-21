@@ -125,7 +125,7 @@ int main(void)
         k_init(&b);
         for (pg = 0; pg < K_PAGE_COUNT; pg++) {
             if (!k_page_desc((KPage)pg)) continue;
-            for (i = 0; i < 4; i++) {
+            for (i = 0; i < 4 && i < k_param_count((KPage)pg); i++) {
                 int tw = g_text_w(GF_S, ui_item_name(&b, (KPage)pg, i)) + (ui_item_icon(&b, (KPage)pg, i) >= 0 ? 15 : 0);
                 if (tw > fit) printf("page label too wide: %d %s %d\n", pg, ui_item_name(&b, (KPage)pg, i), tw);
                 assert(tw <= fit);
