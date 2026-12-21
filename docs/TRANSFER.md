@@ -29,6 +29,14 @@ a damaged transfer is refused, try again.
 refuses a file whose CRC-32 does not match what was sent, and anything its loader would refuse (another kind, a damaged file, a
 newer format). The song being played is not changed: open the slot with LOAD on the SAVE page (or `fm1_con.py "load 3"`).
 
+## A Felucca project
+
+`python3 tools/felucca_import.py PROJECT OUT.fune` writes a Fune song from a Felucca FUN10 project (Felucca 1.2 and later, 3840 bytes). A `felucca-backup` JSON writes one `.fune` file per project into the output folder: the music in hand, then project slots 1 to 4.
+
+The four tracks, their steps, ties, drum hits, tempo, swing and clock come across. Analog, Phase, Lofi, Trio, Wheel, Drum, Noise and FM6 map onto Fune's engines. A label both engines share keeps its value; the other sound values stay at Fune's defaults. An FM6 voice keeps its algorithm, feedback, and each operator's ratio, level and a plain attack and release. Sample, Grain, Slice, Voice and Phys tracks keep their notes on Retro. Older FUN projects are refused.
+
+Open the `.fune` file on a computer, or send it to the FM-1 as any other song.
+
 ## On the desktop (macOS, Linux)
 
 - `Fune song.fune` (or `build/Fune.app/Contents/MacOS/Fune song.fune`), drop the file on the window, or open it from
