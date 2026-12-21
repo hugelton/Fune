@@ -10,6 +10,8 @@
 #ifndef K_TRACKS
 #define K_TRACKS 4           /* tracks: a platform's own (platforms/platforms.toml, -DK_TRACKS=N), 1..8 (mute and solo are bits of a byte) */
 #endif
+#define K_PARK_TRACKS 8      /* a song may name this many tracks; those past K_TRACKS are kept, silent, and written back */
+#define K_PARK_MAX 8192      /* the chunks of those tracks, kept as they were read */
 #if K_TRACKS < 1 || K_TRACKS > 8
 #error "K_TRACKS is 1..8"
 #endif
@@ -405,6 +407,17 @@ typedef struct KApp {
     uint32_t plugs_no_ms;        /* a switch refused while playing: when (the row shows the stop for a moment) */
 #endif
     char song_name[K_NAME_LEN + 1];   /* the song's name (saved with it); "" until it is named */
+#if K_TRACKS < K_PARK_TRACKS
+    /* tracks this device does not play (K_TRACKS .. 7): kept as the file had them, written back on save, dropped one at a time */
+    uint8_t park[K_PARK_MAX];
+    uint16_t park_n;
+    uint8_t park_mute, park_solo;     /* their mute and solo bits (bit t) */
+    uint8_t park_scene[K_SCENES][K_PARK_TRACKS];   /* their scene cells; K_SCENE_FREE when the scene did not name them */
+    uint8_t park_undo_scene[K_SCENES][K_PARK_TRACKS];
+    uint8_t park_locks[K_LOCKS][4], park_nlocks;
+    uint8_t park_hitx[K_HITX][3], park_nhitx;
+    uint8_t park_lost;                /* a chunk of theirs did not fit: it was not kept */
+#endif
     uint8_t song_from;      /* 1 + the song slot it was loaded from or saved to; 0 none */
     uint8_t save_wait;      /* K2: a SAVE made while playing waits for the stop: 0 none, 1 + K_STORE_SONG / K_STORE_PRESET (kreisel_save.c) */
     uint8_t save_wait_slot, save_wait_track;
@@ -453,7 +466,7 @@ typedef struct KApp {
     uint8_t tools_open;     /* the tools' list over a SEQ page (K_ACT_TOOLS): its row in hand, the one tried on the track (live, -1 none) */
     int8_t tools_sel, tools_try;
     uint8_t tools_stage, tools_which;   /* K_LAY_SHEET_CURSOR: 0 the list, 1 the tool's values (tools_which the one in hand) */
-    int16_t tool_x[34], tool_y[34];   /* each tool's values (K_TOOL_COUNT), kept while the device is on */
+    int16_t tool_x[35], tool_y[35];   /* each tool's values (K_TOOL_COUNT), kept while the device is on */
     uint8_t boom, boom_tool; int8_t boom_track, boom_x, boom_y; uint32_t boom_ms;   /* Dynamite (the clear tools): lit, it
                                      * goes off after K_BOOM_MS (the rings drawn); pressed again before, nothing is cleared */
 
@@ -511,6 +524,7 @@ typedef enum {
     K_TOOL_CHANCE,     /* SEQ: x % (25, 50, 75, 100) the chance of the step in hand (y 0) or of every step of the pattern (y 1) */
     K_TOOL_SC_TAKE,    /* SONG: the scenes launched since PLAY, with their bars, become the chain */
     K_TOOL_SC_STORE,   /* SONG: the combination sounding now over the entry in hand's scene */
+    K_TOOL_MX_DROP,    /* MIXER: drop kept track x (one this device does not play); only while such a track is kept */
     K_TOOL_COUNT
 } KTool;
 int k_seq_tool(KApp *app, KTool tool, int x, int y);
@@ -561,6 +575,10 @@ int k_pattern_ask(KApp *app, int track, int p);
 int k_song_block(KApp *app, int op, int kind, int idx);
 /* scenes and the chain (kreisel_scene.c) */
 int k_scene_used(const KApp *app, int s);
+/* tracks past this device's, kept from the song (kreisel_song.c): how many, whether track t is one, and dropping one (1 dropped) */
+int k_park_count(const KApp *app);
+int k_park_has(const KApp *app, int t);
+int k_park_kill(KApp *app, int t);
 int k_scene_launch(KApp *app, int s, uint32_t time_ms);   /* K_ACT_SCENE: 1 something changed */
 int k_scene_store(KApp *app, int s);         /* the combination sounding now (the patterns, the rests) into scene s; 1 done */
 void k_scene_apply(KApp *app, int s);        /* scene s now: its patterns, its rests, scene_now (a stopped launch; the audio's at a bar) */

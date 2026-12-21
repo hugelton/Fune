@@ -60,6 +60,7 @@ The top line of the screen shows:
   are silent; while SEQ is held the black keys light the lanes that sound. Lane mutes are not saved with the song.
 - **Scenes**: GLO held + a white key (see *Scenes and the song*).
 - **TRACKS** (in the page menu on a computer) lists the tracks one above another.
+- **A song of more tracks** than this device plays opens on the tracks it has. The others are kept, silent, and written back when the song is saved. The mixer tools list **Drop** while any are kept: the track number, then apply, removes that one.
 
 ## Playing and recording
 

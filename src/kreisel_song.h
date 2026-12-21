@@ -40,7 +40,7 @@
 
 #define K_SONG_FORMAT 2   /* 2 (2026-11-21): ROL2 DRM2 COND LOCK HITX; a track writes its notes or its lanes, not both. 1 still read */
 enum { K_SONG_OK = 0, K_SONG_ERR_ARG = -1, K_SONG_ERR_MAGIC = -2, K_SONG_ERR_VERSION = -3, K_SONG_ERR_TRUNC = -4, K_SONG_ERR_CRC = -5,
-       K_SONG_ERR_TRACKS = -6 };   /* TRACKS: no longer returned (a song of more tracks opens with its first ones) */
+       K_SONG_ERR_TRACKS = -6 };   /* TRACKS: no longer returned. A song of more tracks opens; the tracks past this device's are kept and written back */
 
 /* Bytes written for app (0 when cap is too small or an argument is 0). buf may be unaligned. */
 size_t k_song_save(const KApp *app, uint8_t *buf, size_t cap);
