@@ -96,6 +96,7 @@ typedef enum {
     K_PAGE_CLOCK,   /* not a page (2026-11-09): the tempo, swing and clock source (the song's), on SEQ's and SONG's cards and the header */
     K_PAGE_TRACKS,   /* the tracks one above the other, as a DAW shows them (from the page menu); HOME shows them 2 x 2 */
     K_PAGE_EDIT,     /* the engine's second half (edit[page2 ..]: ANALOG's filter), on the EDIT button; SOUND has the first */
+    K_PAGE_LFO2, K_PAGE_MOD, K_PAGE_VOICE, K_PAGE_CHORD,   /* LFO again, LFO again: the matrix; EDIT again: the voice; SCL again: the chord keys */
     K_PAGE_COUNT
 } KPage;
 #define K_IS_HOME(p) ((p) == K_PAGE_HOME || (p) == K_PAGE_TRACKS)   /* the two views of the tracks: the same cards (levels, pans, colours) */
@@ -269,8 +270,10 @@ typedef struct KApp {
     uint32_t keys_down;                  /* bit id: the key (as K_ACT_KEY numbers it) is down */
     uint8_t key_note[27];                /* the note each down key started (its release stops that one, whatever the octave is by then) */
     uint8_t key_track[27];               /* the track each down key played (its release goes there, whatever track is in hand by then) */
+    uint8_t key_chord[27][4], key_chn[27];   /* the notes that key started (a chord: more than one) */
     uint8_t midi_on[128];                /* a MIDI note sounding: 1 + the track it went to (0: none), and midi_lane what it pushed there */
     uint8_t midi_lane[128];
+    uint8_t midi_chord[128][4], midi_chn[128];
     struct { uint8_t t, at, note, on; } rec_held[8];
     struct { uint8_t t, at, note, vel, lane; } rec_wait[8];   /* live REC: notes and hits for the next step (rounded up), written once the
                                              * playhead is on it, so the sequence does not strike them again (lane 0xFF: a note) */
@@ -763,6 +766,7 @@ enum { K_QNT_OFF, K_QNT_SNAP, K_QNT_WHITE, K_QNT_SEQ, K_QNT_SEQT };
 int k_scale_snap(int n, int root, unsigned mask);
 int k_scale_map(int qnt, int root, int scl, int trn, int n, int oct);
 int k_play_note(const KApp *app, int t, int n, int oct);
+int k_chord_notes(const KApp *app, int t, int root, uint8_t *out, int max);   /* the notes a key plays: 1, or a chord. root already mapped */
 int k_key_scale(const KApp *app, int id);
 /* A knob's speed (kreisel_play.c): n detents of knob k at ms as the steps they move, by the time since its last detent the same
  * way (K_KNOB_SPEED's table: slow 1 a detent, fast up to 8); a few values (enums, notes, small ranges) stay one a detent in

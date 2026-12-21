@@ -225,6 +225,14 @@ int k_param_props(const KApp *a, KParamRef r, KParamProps *p)
     p->flags = e->flags;
     if (e->at == AT_RAW && preset_page((KPage)r.page)) p->flags |= K_PF_PRESET;
     if (r.view & K_V_DEAD) return 0;
+    if (e->at == AT_RAW) {
+        const KParamDesc *d = k_page_desc((KPage)r.page);
+        if (d && r.idx < k_param_count((KPage)r.page)) {
+            p->d = d[r.idx]; p->lo = d->min; p->hi = d->max; p->reset = d->def;
+            p->center = (int16_t)desc_center(&p->d);
+            return 1;
+        }
+    }
     switch (e->src) {
     case SRC_DESC: p->d = k_page_desc((KPage)e->page)[e->idx]; derived = 1; break;
     case SRC_ENGINE: {

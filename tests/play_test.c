@@ -462,6 +462,23 @@ static void test_clear_all(void)
     assert(notes_in(&a, t, 2) == 4 && a.chance[t][2] == 0x5u << 4);
 }
 
+static void test_chord(void)
+{
+    KApp a; uint8_t out[4]; int n, t;
+    k_init(&a);
+    t = synth_track(&a);
+    a.track = t;
+    a.params[t][K_PAGE_SCL][1] = 1;   /* C major */
+    a.params[t][K_PAGE_CHORD][0] = 1; /* Dia3 */
+    n = k_chord_notes(&a, t, 60, out, 4);
+    assert(n == 3 && out[0] == 60 && out[1] == 64 && out[2] == 67);
+    a.params[t][K_PAGE_VOICE][0] = 1;   /* Mono: the root alone */
+    assert(k_chord_notes(&a, t, 60, out, 4) == 1 && out[0] == 60);
+    a.params[t][K_PAGE_VOICE][0] = 0;
+    a.params[t][K_PAGE_CHORD][0] = 0;
+    assert(k_chord_notes(&a, t, 62, out, 4) == 1 && out[0] == 62);
+}
+
 int main(void)
 {
     test_clear_all();
@@ -472,6 +489,7 @@ int main(void)
     test_velocity();
     test_reset();
     test_scale();
+    test_chord();
     test_knob_speed();
     printf("play_test ok\n");
     return 0;

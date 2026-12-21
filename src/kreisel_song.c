@@ -31,8 +31,8 @@ static const struct { uint8_t id; KPage page; } PAGES[] = {
 #define NPAGES ((int)(sizeof PAGES / sizeof PAGES[0]))
 
 /* ---------------------------------------------------------------- parameters --- */
-static int pdesc_page(KPage p) { return p == K_PAGE_LFO || p == K_PAGE_ARP || p == K_PAGE_SCL; }
-static int pdesc_n(KPage p) { return p == K_PAGE_LFO ? 16 : p == K_PAGE_ARP ? 5 : 4; }   /* the descriptors such a page has */
+static int pdesc_page(KPage p) { return p == K_PAGE_LFO || p == K_PAGE_ARP || p == K_PAGE_SCL || p == K_PAGE_LFO2 || p == K_PAGE_MOD || p == K_PAGE_VOICE || p == K_PAGE_CHORD; }
+static int pdesc_n(KPage p) { return p == K_PAGE_LFO ? 16 : p == K_PAGE_ARP ? 5 : p == K_PAGE_LFO2 ? 8 : p == K_PAGE_MOD ? 12 : p == K_PAGE_VOICE || p == K_PAGE_CHORD ? 2 : 4; }
 static int pdef(KPage p, int j)
 {
     if (pdesc_page(p) && j < pdesc_n(p)) return k_page_desc(p)[j].def;
@@ -185,7 +185,7 @@ static unsigned sound_mask(void)
     unsigned m = 0;
     int i;
     for (i = 0; i < NPAGES; i++)
-        if (PAGES[i].page == K_PAGE_FX || PAGES[i].page == K_PAGE_ENV1 || PAGES[i].page == K_PAGE_ENV2 || PAGES[i].page == K_PAGE_ENV_DEST || PAGES[i].page == K_PAGE_LFO) m |= 1u << i;
+        if (PAGES[i].page == K_PAGE_FX || PAGES[i].page == K_PAGE_ENV1 || PAGES[i].page == K_PAGE_ENV2 || PAGES[i].page == K_PAGE_ENV_DEST || PAGES[i].page == K_PAGE_LFO || PAGES[i].page == K_PAGE_LFO2 || PAGES[i].page == K_PAGE_MOD || PAGES[i].page == K_PAGE_VOICE) m |= 1u << i;
     return m;
 }
 
@@ -340,6 +340,24 @@ size_t k_song_save(const KApp *a, uint8_t *buf, size_t cap)
 #endif
     }
     wseq_pools(&w, a, -1);
+    {   /* PLAY: LFO 2, the matrix, the voice and the chord keys, packed so a full song still fits the FM-1 slot. Written only when a track is off its defaults */
+        int any = 0, t2, k;
+        for (t2 = 0; t2 < K_TRACKS && !any; t2++) {
+            for (k = 0; k < 8; k++) any |= a->params[t2][K_PAGE_LFO2][k] != k_page_desc(K_PAGE_LFO2)[k].def;
+            for (k = 0; k < 12; k++) any |= a->params[t2][K_PAGE_MOD][k] != k_page_desc(K_PAGE_MOD)[k].def;
+            any |= a->params[t2][K_PAGE_VOICE][0] || a->params[t2][K_PAGE_VOICE][1] || a->params[t2][K_PAGE_CHORD][0] || a->params[t2][K_PAGE_CHORD][1];
+        }
+        if (any) {
+            wtag(&w, TAG('P', 'L', 'A', 'Y')); w16(&w, (unsigned)(1 + K_TRACKS * 24));
+            w8(&w, K_TRACKS);
+            for (t2 = 0; t2 < K_TRACKS; t2++) {
+                for (k = 0; k < 8; k++) wbias(&w, k_param_clamp(&k_page_desc(K_PAGE_LFO2)[k], a->params[t2][K_PAGE_LFO2][k]));
+                for (k = 0; k < 12; k++) wbias(&w, k_param_clamp(&k_page_desc(K_PAGE_MOD)[k], a->params[t2][K_PAGE_MOD][k]));
+                w8(&w, (unsigned)clampi(a->params[t2][K_PAGE_VOICE][0], 0, 3)); w8(&w, (unsigned)clampi(a->params[t2][K_PAGE_VOICE][1], 0, 127));
+                w8(&w, (unsigned)clampi(a->params[t2][K_PAGE_CHORD][0], 0, 9)); w8(&w, (unsigned)clampi(a->params[t2][K_PAGE_CHORD][1], 0, 4));
+            }
+        }
+    }
     return finish(&w, buf, cap, len_at);
 }
 
@@ -778,6 +796,16 @@ int k_song_load(KApp *a, const uint8_t *buf, size_t n)
         else if (tag == TAG('L', 'O', 'C', 'K')) load_lock(a, d, len);
         else if (tag == TAG('H', 'I', 'T', 'X')) load_hitx(a, d, len);
         else if (tag == TAG('N', 'A', 'M', 'E')) load_name(a->song_name, d, len);
+        else if (tag == TAG('P', 'L', 'A', 'Y') && len >= 1) {
+            int t2, k, nt = d[0] < K_TRACKS ? d[0] : K_TRACKS;
+            for (t2 = 0; t2 < nt && 1 + (t2 + 1) * 24 <= (int)len; t2++) {
+                const uint8_t *q = d + 1 + t2 * 24;
+                for (k = 0; k < 8; k++) a->params[t2][K_PAGE_LFO2][k] = k_param_clamp(&k_page_desc(K_PAGE_LFO2)[k], unbias(q[k]));
+                for (k = 0; k < 12; k++) a->params[t2][K_PAGE_MOD][k] = k_param_clamp(&k_page_desc(K_PAGE_MOD)[k], unbias(q[8 + k]));
+                a->params[t2][K_PAGE_VOICE][0] = clampi(q[20], 0, 3); a->params[t2][K_PAGE_VOICE][1] = clampi(q[21], 0, 127);
+                a->params[t2][K_PAGE_CHORD][0] = clampi(q[22], 0, 9); a->params[t2][K_PAGE_CHORD][1] = clampi(q[23], 0, 4);
+            }
+        }
         pos += CH_HDR + len;
     }
     k_scene_find(a);   /* (the scene that sounds, if one does) */

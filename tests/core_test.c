@@ -83,7 +83,7 @@ int main(void){
     }
     act(&a,K_ACT_PAGE_GROUP_DOWN,K_GROUP_FX,0,500);
     act(&a,K_ACT_PAGE_GROUP_UP,K_GROUP_FX,0,550);assert(a.page==K_PAGE_FX);
-    act(&a,K_ACT_PAGE_MENU,0,0,560);assert(a.menu_open && k_menu_count(&a)==16);
+    act(&a,K_ACT_PAGE_MENU,0,0,560);assert(a.menu_open && k_menu_count(&a)==20);
     act(&a,K_ACT_BACK,0,0,570);assert(!a.menu_open && a.page==K_PAGE_FX);
     act(&a,K_ACT_PLAY,0,0,580);assert(a.playing);
     act(&a,K_ACT_BACK,0,0,590);assert(a.page==K_PAGE_MIXER && a.playing);act(&a,K_ACT_BACK,0,0,591);assert(a.page==K_PAGE_HOME);k_open_page(&a,K_PAGE_ROLL);
@@ -513,7 +513,7 @@ int main(void){
         {   KApp o; k_init(&o); o.track = 0; k_set_shown(&o, 4);   /* ANALOG: ENV has two pages, the key turns ENV 1 to ENV 2 */
             assert(!k_page_hidden(&o, K_PAGE_ENV1) && !k_lfo_own(&o) && k_page_count(&o, K_PAGE_LFO) == 8);
             o.menu_group = K_GROUP_ENV; assert(k_menu_count(&o) == 2 && k_menu_page(&o, 0) == K_PAGE_ENV1 && k_menu_page(&o, 1) == K_PAGE_ENV2);
-            o.menu_group = K_GROUP_ALL; n = k_menu_count(&o); assert(n == 16);
+            o.menu_group = K_GROUP_ALL; n = k_menu_count(&o); assert(n == 20);
             k_open_page(&o, K_PAGE_ENV1); assert(k_page_tabs(&o, &at) == 2 && at == 0);
         }
         k_track_engine(&f, 0, fm);
