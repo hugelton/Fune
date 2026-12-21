@@ -178,7 +178,7 @@ The synth pages are Sound (the SEL button; the FM-1's screen says SYNTH), EDIT, 
 | Granular | the Sampler's files as a cloud of grains (the same devices) |
 | SoundFont | a preset of an `.sf2` file (the same devices) |
 
-There are 77 factory presets: 12 each for Retro, Trio, Lofi and Digital, 11 for Phase, 8 for Formant, 4 for Organ, and 6 drum kits. There
+There are 85 factory presets: 12 each for Retro, Trio, Lofi and Digital, 11 for Phase, 8 each for Formant and FM6, 4 for Organ, and 6 drum kits. There
 are 24 user preset slots.
 
 **ARP** opens the arpeggiator: Mode, Rate, Oct, Gate and, SELECT past Gate, **Hold**: on, the keys you let go keep the arp
