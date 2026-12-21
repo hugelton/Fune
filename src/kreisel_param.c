@@ -185,6 +185,10 @@ static KVal *eng_slot(KApp *a, int t, int k)
         lane_claim(a, t, e, k_plugin_lane_params(a->sound[t]));
         return &a->plug_lane[t][a->cur_lane[t] % K_LANES][k];
     }
+    if (e->uid == K_UID('K', 'F', 'M', '6') && k >= 4 && k < 8) {   /* the operator in hand */
+        const int op = clampi(a->params[t][K_PAGE_SOUND][4 + 3], 1, 6) - 1;
+        return &a->fm6[t][op][k - 4];
+    }
     return &a->params[t][K_PAGE_SOUND][4 + k];
 }
 KVal *k_param_at(KApp *a, KParamRef r)

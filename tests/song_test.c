@@ -127,7 +127,7 @@ int main(void)
         fm1 -= (size_t)K_TRACKS * (6 + 1 + K_SMP_NAME);   /* (SMPL: Linux and macOS only) */
 #endif
         printf("largest song on a device of %d tracks, no samples: %zu bytes\n", K_TRACKS, fm1);
-        if (K_TRACKS == 4) assert(fm1 - (size_t)(6 + 1 + K_MOTIONS * 4) <= 3584);   /* the slot holds a song with no motion; motion is written only when used */
+        if (K_TRACKS == 4) assert(fm1 - (size_t)(6 + 1 + K_MOTIONS * 4) - (size_t)K_TRACKS * (6 + 1 + 24) <= 3584);   /* the slot holds a song with no motion and no FM6 patch; those chunks are written only when used */
         k_init(&a);
         for (i = 0; i < K_SCENES; i++) for (t = 0; t < K_TRACKS; t++) a.scene[i][t] = (uint8_t)(i % 5);
         for (i = 0; i < K_CHAIN; i++) assert(k_chain_insert(&a, (int)i, (int)i % K_SCENES, 16));
@@ -174,7 +174,8 @@ int main(void)
         for (t = 0; t < K_TRACKS; t++) {
             int p, j;
             assert(c.sound[t] == a.sound[t] && c.tcolor[t] == a.tcolor[t] && c.pattern[t] == a.pattern[t]);
-            for (j = 0; j < 8; j++) assert(c.params[t][K_PAGE_SOUND][4 + j] == a.params[t][K_PAGE_SOUND][4 + j]);
+            for (j = 0; j < 8; j++) if (k_engine_uid(a.sound[t]) != K_UID('K', 'F', 'M', '6') || j < 4) assert(c.params[t][K_PAGE_SOUND][4 + j] == a.params[t][K_PAGE_SOUND][4 + j]);
+            if (k_engine_uid(a.sound[t]) == K_UID('K', 'F', 'M', '6')) assert(!memcmp(c.fm6[t], a.fm6[t], sizeof a.fm6[t]));
             if (!k_is_drum(&a, t)) assert(!memcmp(c.steps[t], a.steps[t], sizeof a.steps[t]));   /* (format 2: a track keeps what its engine plays) */
             if (!k_is_drum(&a, t)) {   /* the same notes (in their slots or not) */
                 int na = 0, nc = 0, k, m;
@@ -394,6 +395,25 @@ int main(void)
         assert(q.n_motion == 2 && !(q.motion_on & 1u));
         i = k_motion_find(&q, 0, 8, 0, 12); assert(i >= 0 && q.motion[i].v == 100);
         if (K_TRACKS == 4) assert(np <= 3584);
+    }
+    {   /* an FM6 operator survives a save */
+        KApp p, q; size_t np;
+        const int e = k_engine_find(K_UID('K', 'F', 'M', '6'));
+        k_init(&p);
+        assert(e >= 0);
+        p.sound[0] = e;
+        p.fm6[0][2][1] = 55;
+        np = k_song_save(&p, buf, sizeof buf);
+        k_init(&q);
+        assert(np && k_song_load(&q, buf, np) == K_SONG_OK);
+        assert(q.sound[0] == e && q.fm6[0][2][1] == 55);
+        {   /* a user preset keeps every operator, not only the one OP selects */
+            uint8_t pre[1024];
+            size_t pn = k_preset_save(&p, 0, "FM6", pre, sizeof pre);
+            k_init(&q);
+            assert(pn && pn <= k_preset_max_size() && k_preset_load(&q, 0, pre, pn) == K_SONG_OK);
+            assert(q.sound[0] == e && q.fm6[0][2][1] == 55);
+        }
     }
     puts("song_test ok");
     return 0;

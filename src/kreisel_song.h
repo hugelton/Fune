@@ -32,6 +32,7 @@
  *   PRMS  per track: track, then entries (page id, parameter, value+128) for each host parameter that is not at its default
  *   NAME  the song's name (up to K_NAME_LEN of A-Z 0-9 space - .), when it has one
  *   MOTN  motion: the tracks that play it (a bit each), then 4 bytes an event: at, track << 4 | lane, the value (250 level, 251 pan), value + 128
+ *   FM6P  an FM6 track's six operators, 4 values each (ratio, level, attack, release), value + 128. The TRAK holds the operator OP selects
  * Not saved (UI or device state): the page, focus, window, menu, balloon, touched cards, the track and step/lane in hand, the
  * play state and position, recording, the held keys and live notes, the battery, the number of cards shown, the output level
  * (MASTER) and the octave (a device's controls). */

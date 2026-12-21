@@ -117,6 +117,7 @@ typedef struct {
                                                                          * Loop; the bars left of the entry */
     int chain_pos;                 /* the entry playing */
     uint16_t lane_on[K_TRACKS][4][K_LANES];   /* a drum track's lanes, each pattern's (k_lanes) */
+    int16_t fm6[K_TRACKS][6][4];         /* KApp.fm6 */
     int16_t lane_p[K_TRACKS][K_LANES][K_LANE_VALS];  /* a drum lane: piece, tune, tone, decay, level; attack, pitch depth, pitch time, click; pan.
                                                 * An outside drum's track: each lane's own values of the drum (k_lane_val, k_plugin_lane_params) */
     KNote roll[K_TRACKS][K_ROLL_NOTES];   /* the track's notes, every pattern's (KApp.roll's, packed: a zero length ends them) */

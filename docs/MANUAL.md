@@ -172,6 +172,7 @@ The synth pages are Sound (the SEL button; the FM-1's screen says SYNTH), EDIT, 
 | Organ | nine drawbars, rotary, percussion and click; it plays as a gate (no envelope pages) |
 | Digital | two FM operators |
 | Formant | a sung vowel (three formants, a glide from one vowel to another), with a moving vocal tract on its page; on every device, the FM-1 too |
+| FM6 | six FM operators and 32 algorithms. OP picks the operator; RATIO, LEVL, ATK and REL are that operator's. A track plays at most three voices |
 | Drum | eight lanes of synthesised pieces (and three samples) |
 | Sampler | a WAV file across the keys or in slices, and recording (on a computer and the Cardputer Zero, not the FM-1) |
 | Granular | the Sampler's files as a cloud of grains (the same devices) |

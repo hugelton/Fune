@@ -324,6 +324,7 @@ typedef struct KApp {
     uint8_t hold_grab;                   /* held by a cursor's OK (K_ACT_GRAB): up / down pick hold_row, the value keys turn it, left / right
                                           * move hold_to (let go there: a copy) */
     int8_t hold_row, hold_to;
+    KVal fm6[K_TRACKS][6][4];            /* FM6: each operator's ratio, level, attack, release. The EDIT cards show the operator OP selects */
     KVal lane_p[K_TRACKS][K_LANES][K_LANE_VALS];   /* a drum lane: its piece, tune, tone, decay, level, then attack, pitch depth, pitch
                                           * time, click (K_LANE_ENV), then its pan (K_LANE_PAN) */
     /* an outside drum's values for each lane (a synth whose descriptor says drum: k_plugin_lane_params, its first ten at most; the
