@@ -132,7 +132,8 @@ const char *track_page_name(const KApp *a, KPage page)
                                                  * DCO DCW DCA: ENV 1 opens it at DCO, ENV 2 at DCA; both were "EG", alike in the menu) */
     if (a && (a->lay & K_LAY_PAGE_WORDS) && (unsigned)page < K_PAGE_COUNT) {   /* the pages in words, the sound page Sound (the FM-1 keeps its own) */
         static const char *const WORD[K_PAGE_COUNT] = {"Home", "Step", "Drum", "Roll", "Song", "Sound", "Env 1", "Env 2", "Env dest", "FX", "Mixer",
-                                                      "Bus 1", "Bus 2", "LFO", "Arp", "Scale", "Clock", "Tracks", "Edit"};
+                                                      "Bus 1", "Bus 2", "LFO", "Arp", "Scale", "Clock", "Tracks", "Edit",
+                                                      "LFO 2", "Mod", "Voice", "Chord"};
         return WORD[page];
     }
     return k_page_name(page);

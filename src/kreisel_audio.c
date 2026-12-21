@@ -62,6 +62,9 @@ typedef struct track {
     int16_t tail_p[K_ENGINE_PARAMS];   /* (its values as the track left it: its post reads them) */
     int32_t glide_last;          /* Kreisel's ANALOG: the pitch its last voice reached (1/16 st << 8), where a glide starts; 0 none */
     int32_t lfo_amp;             /* the LFO as AMP takes it: a saw's, square's or S&H's step eased over a few blocks (Q15) */
+    uint32_t lfo2_ph, lfo2_rnd;
+    int32_t lfo2_val, lfo2_fade;
+    uint8_t held_n;              /* keys down on a mono or legato voice */
 } track_t;
 static track_t trk[NPART];
 
@@ -486,6 +489,10 @@ void k_audio_sync(KAudio *a, const KApp *p)
         tp[P_LWAVE] = (int16_t)bound(p->params[t][K_PAGE_LFO][1], 0, 4);
         tp[P_LPHASE] = (int16_t)bound(p->params[t][K_PAGE_LFO][2], 0, 127);
         tp[P_LFADE] = (int16_t)bound(p->params[t][K_PAGE_LFO][3], 0, 127);
+        a->vmode[t] = (uint8_t)bound(p->params[t][K_PAGE_VOICE][0], 0, 3);
+        a->vglide[t] = (uint8_t)bound(p->params[t][K_PAGE_VOICE][1], 0, 127);
+        for (i = 0; i < 8; i++) a->lfo2[t][i] = (int16_t)bound(p->params[t][K_PAGE_LFO2][i], i >= 4 ? -64 : 0, i == 1 ? 4 : i == 2 ? 10 : i >= 4 ? 63 : 127);
+        for (i = 0; i < 12; i++) a->mxslot[t][i] = (int16_t)bound(p->params[t][K_PAGE_MOD][i], i % 3 == 2 ? -64 : 0, i % 3 == 0 ? 6 : i % 3 == 1 ? 4 : 63);
         tp[P_LD_PIT] = (int16_t)bound(p->params[t][K_PAGE_LFO][4], -64, 63);                       /* its routings (Felucca's LFO DEST): items 4..7, -64..63, 0 = none */
         tp[P_LD_FLT] = (int16_t)bound(p->params[t][K_PAGE_LFO][5], -64, 63);
         tp[P_LD_SHP] = (int16_t)bound(p->params[t][K_PAGE_LFO][6], -64, 63);
@@ -799,7 +806,10 @@ static void voice_start(track_t *t, voice_t *v, uint32_t note, uint32_t vel)
     v->active = 1;
     v->stage = 1;
     v->age = ++vage;
-    v->pitch16 = v->pitch_cur = (int32_t)note * 16;
+    v->pitch16 = (int32_t)note * 16;
+    if (!held) v->pitch_cur = v->pitch16;   /* a new voice starts on its note; a held one keeps pitch_cur for the glide */
+    v->mvel = (uint8_t)vel;
+    { uint32_t s = t->lfo2_rnd ? t->lfo2_rnd : 0xA341316Cu; s ^= s << 13; s ^= s >> 17; s ^= s << 5; t->lfo2_rnd = s; v->mrnd = (int16_t)((int32_t)(s >> 16) - 32768); }
     v->fine = 0;
     t->e2[v - t->v] = (e2_t){0, e2_blocks(t->p[P_E2_DLY]), 0};
     if(!sounding) v->env = v->env_out = 0;            /* sounding: the attack starts from the current level */
@@ -849,13 +859,42 @@ static int tone_on_lane(KAudio *a, int t, int note, int vel, int lane)
         if(!held) tr->lfo_ph = (uint32_t)tr->p[P_LPHASE] << 25;
         tr->lfo_fade = 0;
     }
+    {   /* Mono and Legato: the one voice. Legato, and Mono with Glide, keep the pitch moving from the note before */
+        const int mode = a->vmode[t];
+        if ((mode == 1 || mode == 2) && lane < 0) {
+            uint32_t i, held = 0;
+            for (i = 0; i < NVOICE; i++) held |= tr->v[i].gate;
+            v = &tr->v[0];
+            if (held && (mode == 2 || a->vglide[t])) {
+                const int32_t from = v->pitch_cur;
+                voice_start(tr, v, (uint32_t)note, (uint32_t)vel);
+                v->legato = 1;
+                if (a->vglide[t]) v->pitch_cur = from;
+            } else voice_start(tr, v, (uint32_t)note, (uint32_t)vel);
+            tr->held_n = (uint8_t)(tr->held_n < 255 ? tr->held_n + 1 : 255);
+            return 0;
+        }
+    }
     v = voice_alloc(tr, (uint32_t)note);
     {
         const int m = lane >= 0 && lane < K_LANES ? k_plugin_lane_params(tr->engine) : 0;
+        const int32_t from = tr->glide_last;
         tr->lane[v - tr->v] = (uint8_t)(m ? lane : 0);
         if(m) lane_vals(a, tr, t, lane, m);            /* (its note_on reads its lane's) */
         voice_start(tr, v, (uint32_t)note, (uint32_t)vel);
+        if (a->vglide[t] && from) v->pitch_cur = from;
+        tr->glide_last = (int32_t)note * 16;
         if(m) load_params(a, t);
+        if (a->vmode[t] == 3 && lane < 0) {   /* Unison: two more voices, a little apart */
+            int u;
+            for (u = 0; u < 2; u++) {
+                voice_t *w = voice_alloc(tr, (uint32_t)note + 64u + (uint32_t)u);   /* a note no key plays, so the allocator does not restart the first voice */
+                if (w == v) break;
+                voice_start(tr, w, (uint32_t)note, (uint32_t)vel);
+                w->fine = u ? 18 : -18;
+                if (a->vglide[t] && from) w->pitch_cur = from;
+            }
+        }
     }
     return (int)(v - tr->v);
 }
@@ -914,6 +953,10 @@ void k_audio_note(KAudio *a, int t, int note, int velocity, int on)
                 a->arp_next_q16[t] = 0;
             }
             return;
+        }
+        if ((a->vmode[t] == 1 || a->vmode[t] == 2) && tr->held_n) {
+            tr->held_n--;
+            if (tr->held_n) return;   /* another key still down: the voice stays */
         }
         for(k = 0; k < NVOICE; ++k) {
             voice_t *v = &tr->v[k];
@@ -1043,6 +1086,23 @@ static uint32_t track_block(KAudio *a, int ti, int32_t *out)
         for(i = 0; i < K_ENGINE_PARAMS; i++) t->p[P_E0 + i] = t->pe_old[i] = tp[P_E0 + i];
     }
     lfo_tick(t);                                        /* (also with no voice: its phase runs on, as Felucca's) */
+    {   /* LFO 2: SYNC Off uses RATE; else one cycle a note value of the tempo */
+        const int sync = a->lfo2[ti][2];
+        uint32_t inc, old = t->lfo2_ph;
+        if (sync <= 0) inc = LFO_INC[a->lfo2[ti][0] & 127];
+        else {
+            static const uint8_t BEAT16[10] = {16, 8, 4, 2, 3, 1, 32, 64, 128, 255};   /* sixteenths of a beat, roughly: 1/4 .. 4 bars; 16T is under a sixteenth */
+            const uint32_t bpm = (uint32_t)bound(a->bpm, 40, 240);
+            const uint32_t six = BEAT16[sync - 1 < 10 ? sync - 1 : 0];
+            inc = six ? (uint32_t)(((uint64_t)bpm * six * 65536ull) / (60u * 4u * (K_AUDIO_FS / CTL))) : LFO_INC[60];
+            if (sync == 6) inc = inc / 2u ? inc / 2u : 1u;   /* 16T */
+        }
+        t->lfo2_ph += inc;
+        if (t->lfo2_ph < old) { uint32_t s = t->lfo2_rnd ? t->lfo2_rnd : 0xA341316Cu; s ^= s << 13; s ^= s >> 17; s ^= s << 5; t->lfo2_rnd = s; }
+        { const uint32_t ph = t->lfo2_ph; const int w = a->lfo2[ti][1];
+          t->lfo2_val = w == 1 ? osc_tri(ph) : w == 2 ? (int32_t)(ph >> 16) - 32768 : w == 3 ? (ph < 0x80000000u ? 32767 : -32767) : w == 4 ? (int32_t)(t->lfo2_rnd >> 16) - 32768 : osc_sine(ph); }
+        if (t->lfo2_fade < 32767) { int32_t step = (int32_t)(ENV_LIN[a->lfo2[ti][3] & 127] >> 9); t->lfo2_fade = a->lfo2[ti][3] ? clamp(t->lfo2_fade + (step ? step : 1), 0, 32767) : 32767; }
+    }
     if(any && dsp_of(t->engine)) {
         const engine_t *e = dsp_of(t->engine);
         const int phase = e == &ENG_KPHASE;
@@ -1075,6 +1135,10 @@ static uint32_t track_block(KAudio *a, int ti, int32_t *out)
             m.amp0 = v->env_out;
             v->env_out = m.amp1;
             if(!env && !m.amp0 && v->stage == 2 && !e->sampled) continue;   /* held at a silent sustain */
+            if (a->vglide[ti] && v->pitch_cur != v->pitch16) {   /* Glide: toward the note, faster when Glide is low */
+                const int32_t d = v->pitch16 - v->pitch_cur, step = 1 + (127 - a->vglide[ti]) / 8;
+                v->pitch_cur += d > step ? step : d < -step ? -step : d;
+            } else v->pitch_cur = v->pitch16;
             pitch = v->pitch_cur + a->tune16 + (a->bend[ti] >> 8) + ((a->lv.tmask >> ti & 1u) ? a->lv.bend16 : 0) + ((lfo * p[P_LD_PIT] * 3) >> 15) + ((m.envq15 * p[P_ED_PIT] * 3) >> 15)
                     + ((e2 * p[P_ED_PIT] * 3) >> 15);
             m.pitch16 = clamp(pitch, 0, 2047);
@@ -1082,12 +1146,32 @@ static uint32_t track_block(KAudio *a, int ti, int32_t *out)
             m.fine = v->fine + a->tune_fine + (((a->bend[ti] & 255) * 15) >> 8);   /* (the bend under 1/16 semitone: 14.81 a 1/16) */
             if(m.fine) m.inc += (uint32_t)((int32_t)(m.inc >> 12) * m.fine);
             m.cutoff = ((lfo * p[P_LD_FLT]) >> 7) +
-                       (phase ? 0 : ((m.envq15 * p[P_ED_FLT]) >> 7) + ((e2 * p[P_ED_FLT]) >> 7)); 
+                       (phase ? 0 : ((m.envq15 * p[P_ED_FLT]) >> 7) + ((e2 * p[P_ED_FLT]) >> 7));
             /* PHASE's DCW ADSR is evaluated separately in eng_kphase.c,
              * so the DCA envelope does not accidentally bend the waveform. */
             if(v->vel > 100) m.cutoff += (m.envq15 * (((int32_t)v->vel - 100) * 8 / 9)) >> 7;   /* the accent opens the filter with the env, more
                                                  * the harder over 100 (127: 24, as it was; one step at 111 was a jump in brightness) */
             m.shape = (64 << 8) + ((lfo * p[P_LD_SHP]) >> 7) + ((m.envq15 * p[P_ED_SHP]) >> 7) + ((e2 * p[P_ED_SHP]) >> 7);
+            {   /* LFO 2 and the matrix, added to the fixed routings */
+                const int32_t l2 = mulq15(t->lfo2_val, t->lfo2_fade);
+                int slot, pit = (l2 * a->lfo2[ti][4] * 3) >> 15;
+                m.cutoff += (l2 * a->lfo2[ti][5]) >> 7; m.shape += (l2 * a->lfo2[ti][6]) >> 7;
+                if (a->lfo2[ti][7]) m.amp1 = mulq15(m.amp1, 32767 - mulq15(bound(abs(a->lfo2[ti][7]) * 512, 0, 32767), a->lfo2[ti][7] > 0 ? (l2 + 32768) >> 1 : 32767 - ((l2 + 32768) >> 1)));
+                for (slot = 0; slot < 4; slot++) {
+                    const int src = a->mxslot[ti][slot * 3], dst = a->mxslot[ti][slot * 3 + 1], amt = a->mxslot[ti][slot * 3 + 2];
+                    int32_t sv = 0;
+                    if (!src || !dst || !amt) continue;
+                    if (src == 1) sv = lfo; else if (src == 2) sv = l2; else if (src == 3) sv = m.envq15;
+                    else if (src == 4) sv = (int32_t)v->mvel * 258; else if (src == 5) sv = ((int)v->note - 60) * 512;
+                    else sv = v->mrnd;
+                    if (sv > 32767) sv = 32767; if (sv < -32768) sv = -32768;
+                    if (dst == 1) pit += (sv * amt * 3) >> 15;
+                    else if (dst == 2) m.cutoff += (sv * amt) >> 7;
+                    else if (dst == 3) m.shape += (sv * amt) >> 7;
+                    else if (dst == 4) m.amp1 = mulq15(m.amp1, 32767 - mulq15(bound(abs(amt) * 512, 0, 32767), amt > 0 ? 32767 - ((sv + 32768) >> 1) : (sv + 32768) >> 1));
+                }
+                if (pit) { m.pitch16 = clamp(m.pitch16 + pit, 0, 2047); m.inc = pitch_inc((uint32_t)m.pitch16); }
+            }
             e->render(t, v, out, CTL, &m);
             nr++;
         }

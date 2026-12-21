@@ -45,8 +45,8 @@ static void check_valid(const KApp *a)
         for (s = 0; s < K_ROLL_NOTES; s++) { const KNote *n = &a->roll[t][s];   /* (a note: in the bar, a MIDI note and velocity) */
             assert(!n->len || ((n->at >> 4) < 4 && n->len <= K_STEPS - (n->at & 15) && n->note <= 127 && n->vel >= 1 && n->vel <= 127)); }
         for (s = 0; s < K_LANES; s++) for (i = 0; i < 5; i++) assert(a->lane_p[t][s][i] >= 0 && a->lane_p[t][s][i] <= (i ? 127 : K_DRUM_PIECES - 1));
-        for (p = 0; p < K_PAGE_COUNT; p++) { const KParamDesc *d = (p == K_PAGE_LFO || p == K_PAGE_ARP || p == K_PAGE_SCL) ? k_page_desc((KPage)p) : 0;
-            for (i = 0; d && i < (p == K_PAGE_LFO ? 8 : p == K_PAGE_ARP ? 5 : 4); i++) assert(a->params[t][p][i] == k_param_clamp(&d[i], a->params[t][p][i])); }
+        for (p = 0; p < K_PAGE_COUNT; p++) { const KParamDesc *d = (p == K_PAGE_LFO || p == K_PAGE_ARP || p == K_PAGE_SCL || p == K_PAGE_LFO2 || p == K_PAGE_MOD || p == K_PAGE_VOICE || p == K_PAGE_CHORD) ? k_page_desc((KPage)p) : 0;
+            for (i = 0; d && i < (p == K_PAGE_LFO ? 8 : k_param_count((KPage)p)); i++) assert(a->params[t][p][i] == k_param_clamp(&d[i], a->params[t][p][i])); }
         for (i = 0; i < 4; i++) { int v = a->params[t][K_PAGE_MIXER][i]; assert(v >= 0 && v <= 100); }
         assert(a->params[t][K_PAGE_FX][0] >= 0 && a->params[t][K_PAGE_FX][0] < K_FX_TYPES && a->params[t][K_PAGE_FX][4] >= 0 && a->params[t][K_PAGE_FX][4] < K_FX_TYPES);
     }
@@ -71,10 +71,10 @@ static void randomize(KApp *a)
         for (i = rr(0, K_ROLL_NOTES); i > 0; i--) { const int st = rr(0, K_STEPS - 1); k_roll_add(a, t, rr(0, 3), st, rr(0, 127), rr(1, K_STEPS - st), rr(1, 127)); }
         for (l = 0; l < K_LANES; l++) { a->lane_on[t][l] = (uint16_t)rnd(); for (i = 0; i < 5; i++) a->lane_p[t][l][i] = rr(0, i ? 127 : K_DRUM_PIECES - 1); }
         for (p = 0; p < K_PAGE_COUNT; p++) {
-            const KParamDesc *d = (p == K_PAGE_LFO || p == K_PAGE_ARP || p == K_PAGE_SCL) ? k_page_desc((KPage)p) : 0;
+            const KParamDesc *d = (p == K_PAGE_LFO || p == K_PAGE_ARP || p == K_PAGE_SCL || p == K_PAGE_LFO2 || p == K_PAGE_MOD || p == K_PAGE_VOICE || p == K_PAGE_CHORD) ? k_page_desc((KPage)p) : 0;
             if (K_IS_HOME(p) || p == K_PAGE_EDIT || p == K_PAGE_STEP || p == K_PAGE_DRUM || p == K_PAGE_ROLL || p == K_PAGE_SONG || p == K_PAGE_CLOCK || p == K_PAGE_SOUND) continue;
             for (i = 0; i < (p == K_PAGE_ENV1 || p == K_PAGE_ENV2 ? 4 : k_param_count((KPage)p)); i++)
-                a->params[t][p][i] = d && i < (p == K_PAGE_LFO ? 8 : p == K_PAGE_ARP ? 5 : 4) ? k_param_clamp(&d[i], rr(d[i].min, d[i].max)) : (p == K_PAGE_FX && i % 4 == 0) ? rr(0, K_FX_TYPES - 1) : rr(0, 100);
+                a->params[t][p][i] = d ? k_param_clamp(&d[i], rr(d[i].min, d[i].max)) : (p == K_PAGE_FX && i % 4 == 0) ? rr(0, K_FX_TYPES - 1) : rr(0, 100);
         }
     }
 }
@@ -371,6 +371,17 @@ int main(void)
         }
     }
 #endif
+    {   /* chord, voice, LFO 2 and the matrix survive a save */
+        KApp p, q; size_t np;
+        k_init(&p);
+        p.params[0][K_PAGE_CHORD][0] = 3; p.params[0][K_PAGE_VOICE][0] = 2; p.params[0][K_PAGE_VOICE][1] = 40;
+        p.params[0][K_PAGE_LFO2][4] = 20; p.params[0][K_PAGE_MOD][0] = 1; p.params[0][K_PAGE_MOD][1] = 2; p.params[0][K_PAGE_MOD][2] = -16;
+        np = k_song_save(&p, buf, sizeof buf);
+        k_init(&q);
+        assert(np && k_song_load(&q, buf, np) == K_SONG_OK);
+        assert(q.params[0][K_PAGE_CHORD][0] == 3 && q.params[0][K_PAGE_VOICE][0] == 2 && q.params[0][K_PAGE_VOICE][1] == 40);
+        assert(q.params[0][K_PAGE_LFO2][4] == 20 && q.params[0][K_PAGE_MOD][2] == -16);
+    }
     puts("song_test ok");
     return 0;
 }

@@ -140,6 +140,9 @@ typedef struct {
 
     /* --- the host (kreisel_audio.c) --- */
     int16_t tp[K_TRACKS][K_AUDIO_NP]; /* the track's engine parameters, as the engines index them */
+    uint8_t vmode[K_TRACKS], vglide[K_TRACKS];   /* VOICE: Poly Mono Leg Uni, and Glide */
+    int16_t lfo2[K_TRACKS][8];        /* LFO 2: RATE WAVE SYNC FADE, then PIT FLT SHP AMP */
+    int16_t mxslot[K_TRACKS][12];     /* MOD: four slots of SRC DST AMT */
     uint8_t dp[K_TRACKS][8];          /* a drum track's kit: [0] TUNE [1] DCAY [2] CRSH [3] HUMN, [4] the LFO's lane (0 all, 1..8) */
     uint8_t eng_req[K_TRACKS];        /* the synth engine asked for (0..K_ENGINE_COUNT-2) */
     uint16_t gain_l[K_TRACKS], gain_r[K_TRACKS];   /* level * pan, Q12 */

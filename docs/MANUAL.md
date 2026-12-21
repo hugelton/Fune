@@ -181,7 +181,9 @@ are 24 user preset slots.
 
 **ARP** opens the arpeggiator: Mode, Rate, Oct, Gate and, SELECT past Gate, **Hold**: on, the keys you let go keep the arp
 going; keys played after all were let go start a new set; turning Hold or the arp off, or stopping, lets them go. ARP again opens **SCL**, the scale: ROOT, SCL (the scale), QNT and TRN (semitones, moving
-the keys and MIDI in). QNT says how the scale plays:
+the keys and MIDI in). SCL again opens **CHORD**: CHRD Off, or a chord on each key (the scale's triad or seventh, or a fixed shape), and VOIC how it is stacked. A voice that is not Poly plays the root alone.
+
+**LFO** again opens **LFO 2** (Rate, Wave, Sync, Fade, and where it goes) and again **MOD**, four slots of a source, a destination and an amount. **EDIT** again opens **VOICE**: Poly, Mono, Legato or Unison, and Glide. QNT says how the scale plays:
 
 | QNT | The keys and MIDI in | The steps |
 | --- | --- | --- |
