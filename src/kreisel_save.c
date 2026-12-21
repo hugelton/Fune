@@ -44,7 +44,11 @@ void k_save_scan(void)
 }
 int k_store_set(const KStore *s)
 {
-    if (k_song_max_size() > sizeof buf || k_preset_max_size() > sizeof buf) { store = 0; return -1; }
+    if (k_preset_max_size() > sizeof buf) { store = 0; return -1; }
+#if K_WITH_SAMPLES
+    if (k_song_max_size() > sizeof buf) { store = 0; return -1; }
+#endif
+    /* (the FM-1 slot is 3584: a song that does not fit is refused when it is saved) */
     store = s;
     k_save_scan();
     return 0;

@@ -133,7 +133,7 @@ const char *track_page_name(const KApp *a, KPage page)
     if (a && (a->lay & K_LAY_PAGE_WORDS) && (unsigned)page < K_PAGE_COUNT) {   /* the pages in words, the sound page Sound (the FM-1 keeps its own) */
         static const char *const WORD[K_PAGE_COUNT] = {"Home", "Step", "Drum", "Roll", "Song", "Sound", "Env 1", "Env 2", "Env dest", "FX", "Mixer",
                                                       "Bus 1", "Bus 2", "LFO", "Arp", "Scale", "Clock", "Tracks", "Edit",
-                                                      "LFO 2", "Mod", "Voice", "Chord"};
+                                                      "LFO 2", "Mod", "Voice", "Chord", "Motion"};
         return WORD[page];
     }
     return k_page_name(page);
@@ -163,7 +163,7 @@ static int has_head2(const KApp *a)
 }
 /* a page drawn as its own controls, no cards under it: a screen with no knobs to stand for (the Switch), on the pages that have
  * such a view (the mixer's strips) */
-int no_cards(const KApp *a) { return a && (a->page == K_PAGE_SONG || (a->page == K_PAGE_ROLL && (a->lay & K_LAY_ROLL_CELLS)) || (a->page == K_PAGE_MIXER && (a->lay & K_LAY_MIX_KEYS)) || (prof && !prof->knobs && cv.w >= 600 && (a->page == K_PAGE_MIXER || a->page == K_PAGE_FX))); }   /* (a big screen: every control its own target; SONG: none, its knobs are its tracks) */
+int no_cards(const KApp *a) { return a && (a->page == K_PAGE_SONG || a->page == K_PAGE_MOTION || (a->page == K_PAGE_ROLL && (a->lay & K_LAY_ROLL_CELLS)) || (a->page == K_PAGE_MIXER && (a->lay & K_LAY_MIX_KEYS)) || (prof && !prof->knobs && cv.w >= 600 && (a->page == K_PAGE_MIXER || a->page == K_PAGE_FX))); }   /* (a big screen: every control its own target; SONG: none, its knobs are its tracks) */
 /* the FX page on a screen with cards, the insert in hand an effect with a layout of its own for this screen (K_LPAGE_FX): its
  * widgets are its controls, no cards under them (as SOUND's with a plugin's layout) */
 static int fx_own(const KApp *a)   /* the FX page: no cards on any device (): its slots' knobs are the controls, as SOUND's rows */
@@ -371,6 +371,7 @@ int ui_draw(KApp *a, KCursorVisual *c, uint32_t now_ms)
         switch (a->page) {
         case K_PAGE_HOME: pic_home(a); break;
         case K_PAGE_SONG: page_song(a); break;
+        case K_PAGE_MOTION: page_motion(a); break;
         case K_PAGE_TRACKS: pic_tracks(a); break;
         case K_PAGE_STEP: if (a->rows_view) pic_rows(a); else pic_step(a); notes_left(a); break;
         case K_PAGE_DRUM: if (a->rows_view) pic_rows(a); else pic_drum(a); break;

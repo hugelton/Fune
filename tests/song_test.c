@@ -127,7 +127,7 @@ int main(void)
         fm1 -= (size_t)K_TRACKS * (6 + 1 + K_SMP_NAME);   /* (SMPL: Linux and macOS only) */
 #endif
         printf("largest song on a device of %d tracks, no samples: %zu bytes\n", K_TRACKS, fm1);
-        if (K_TRACKS == 4) assert(fm1 <= 3584);
+        if (K_TRACKS == 4) assert(fm1 - (size_t)(6 + 1 + K_MOTIONS * 4) <= 3584);   /* the slot holds a song with no motion; motion is written only when used */
         k_init(&a);
         for (i = 0; i < K_SCENES; i++) for (t = 0; t < K_TRACKS; t++) a.scene[i][t] = (uint8_t)(i % 5);
         for (i = 0; i < K_CHAIN; i++) assert(k_chain_insert(&a, (int)i, (int)i % K_SCENES, 16));
@@ -381,6 +381,19 @@ int main(void)
         assert(np && k_song_load(&q, buf, np) == K_SONG_OK);
         assert(q.params[0][K_PAGE_CHORD][0] == 3 && q.params[0][K_PAGE_VOICE][0] == 2 && q.params[0][K_PAGE_VOICE][1] == 40);
         assert(q.params[0][K_PAGE_LFO2][4] == 20 && q.params[0][K_PAGE_MOD][2] == -16);
+    }
+    {   /* motion survives a save, and a short song with events still fits the FM-1 slot */
+        KApp p, q; size_t np; int i;
+        k_init(&p);
+        assert(k_motion_set(&p, 0, 0, 0, 12, 20));
+        assert(k_motion_set(&p, 0, 8, 0, 12, 100));
+        p.motion_on = (uint8_t)(p.motion_on & ~1u);
+        np = k_song_save(&p, buf, sizeof buf);
+        k_init(&q);
+        assert(np && k_song_load(&q, buf, np) == K_SONG_OK);
+        assert(q.n_motion == 2 && !(q.motion_on & 1u));
+        i = k_motion_find(&q, 0, 8, 0, 12); assert(i >= 0 && q.motion[i].v == 100);
+        if (K_TRACKS == 4) assert(np <= 3584);
     }
     puts("song_test ok");
     return 0;

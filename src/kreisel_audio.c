@@ -567,8 +567,11 @@ void k_audio_sync(KAudio *a, const KApp *p)
     {   /* the step data: the locks and the drum hits' timing, and which steps have them */
         a->lk_n = (uint8_t)(p->n_locks > K_LOCKS ? K_LOCKS : p->n_locks);
         a->hx_n = (uint8_t)(p->n_hitx > K_HITX ? K_HITX : p->n_hitx);
+        a->mo_n = (uint8_t)(p->n_motion > K_MOTIONS ? K_MOTIONS : p->n_motion);
+        a->motion_on = p->motion_on;
         memcpy(a->lk, p->locks, sizeof a->lk[0] * a->lk_n);
         memcpy(a->hx, p->hitx, sizeof a->hx[0] * a->hx_n);
+        memcpy(a->mo, p->motion, sizeof a->mo[0] * a->mo_n);
         memset(a->lk_steps, 0, sizeof a->lk_steps); memset(a->fx_steps, 0, sizeof a->fx_steps); memset(a->early_steps, 0, sizeof a->early_steps);
         for(i = 0; i < a->lk_n; ++i) if(a->lk[i].track < K_TRACKS) a->lk_steps[a->lk[i].track][(a->lk[i].at >> 4) & 3] |= (uint16_t)(1u << (a->lk[i].at & 15));
         for(i = 0; i < a->hx_n; ++i) if(a->hx[i].track < K_TRACKS) {
@@ -1599,13 +1602,52 @@ static void lock_off(KAudio *a, int t)
     a->ov_at[t] = 0xFF; a->ov_mask[t] = 0; a->ov_gain[t] = 0;
     memset(a->ov_lmask[t], 0, sizeof a->ov_lmask[t]);
 }
-/* the locks of step at of track t in force from now (those of the step before let go) */
+/* the motion held at step at: the latest event of each value at or before this step in this pattern */
+static void motion_apply(KAudio *a, int t, int at)
+{
+    const int sound = a->sound[t], drum = is_drum(sound), lm = sound == K_SOUND_FALLBACK ? 0 : k_plugin_lane_params(sound);
+    const int pat = (at >> 4) & 3, step = at & 15;
+    int i, k;
+    if(!(a->motion_on >> t & 1u)) return;
+    for(k = 0; k < K_LOCK_KS; ++k) {
+        int best = -1, bi = -1;
+        for(i = 0; i < a->mo_n; ++i) {
+            const KMotion *m = &a->mo[i];
+            if(m->track != t || m->k != k || ((m->at >> 4) & 3) != pat || (m->at & 15) > step) continue;
+            if((m->at & 15) > best) { best = m->at & 15; bi = i; }
+        }
+        if(bi < 0) continue;
+        {
+            const KMotion *m = &a->mo[bi];
+            const int ln = m->lane & (K_LANES - 1);
+            if(k == K_LOCK_LEVEL || k == K_LOCK_PAN) { a->ov_mask[t] |= 1u << k; a->ov_val[t][k] = (int16_t)bound(m->v, 0, 100); }
+            else if(drum && k < 10) { a->ov_lmask[t][ln] |= (uint16_t)(1u << DRUM_LANE[k]); a->ov_lval[t][ln][DRUM_LANE[k]] = (int16_t)bound(m->v, 0, DRUM_LANE[k] ? (DRUM_LANE[k] >= K_LANE_ENV ? 100 : 127) : K_DRUM_PIECES - 1); }
+            else if(drum && k < 14) { a->ov_lmask[t][ln] |= (uint16_t)(1u << k); a->ov_lval[t][ln][k] = (int16_t)bound(m->v, 0, 127); }
+            else if(drum) continue;
+            else if(k < lm) { a->ov_lmask[t][ln] |= (uint16_t)(1u << k); a->ov_lval[t][ln][k] = m->v; }
+            else if(k < K_ENGINE_PARAMS) { a->ov_mask[t] |= 1u << k; a->ov_val[t][k] = m->v; }
+        }
+    }
+    if(a->ov_mask[t]) a->ov_at[t] = (uint8_t)at;
+}
+/* the locks of step at of track t in force from now (those of the step before let go). Motion is applied first; a lock wins for its step */
 static void lock_apply(KAudio *a, int t, int at)
 {
     const int sound = a->sound[t], drum = is_drum(sound), lm = sound == K_SOUND_FALLBACK ? 0 : k_plugin_lane_params(sound);
     int i;
     if(a->ov_at[t] != 0xFF) lock_off(a, t);
-    if(!(a->lk_steps[t][(at >> 4) & 3] >> (at & 15) & 1u)) return;
+    motion_apply(a, t, at);
+    if(!(a->lk_steps[t][(at >> 4) & 3] >> (at & 15) & 1u)) {
+        if(a->ov_mask[t] >> K_LOCK_LEVEL & 3u) {
+            const int f = !a->aud[t] ? 0 : (a->ov_mask[t] >> K_LOCK_LEVEL & 1u) ? a->ov_val[t][K_LOCK_LEVEL] : a->fader[t];
+            const int pn = (a->ov_mask[t] >> K_LOCK_PAN & 1u) ? a->ov_val[t][K_LOCK_PAN] : a->pan[t];
+            a->ov_gm[t] = a->lv_q12[bound(f, 0, 100)];
+            a->ov_gl[t] = (uint16_t)(((uint32_t)a->ov_gm[t] * a->pan_c[bound(pn, 0, 100)]) >> 12);
+            a->ov_gr[t] = (uint16_t)(((uint32_t)a->ov_gm[t] * a->pan_s[bound(pn, 0, 100)]) >> 12);
+            a->ov_gain[t] = 1;
+        }
+        return;
+    }
     a->ov_at[t] = (uint8_t)at;
     for(i = 0; i < a->lk_n; ++i) {
         const KLock *l = &a->lk[i];
@@ -1649,7 +1691,7 @@ _Static_assert(sizeof(hit_t) == sizeof(((KAudio *)0)->hq[0]), "KAudio.hq holds h
 static void hit_fire(KAudio *a, const hit_t *h)
 {
     const int t = h->t;
-    if(h->at != a->ov_at[t] && (a->ov_at[t] != 0xFF || (a->lk_steps[t][(h->at >> 4) & 3] >> (h->at & 15) & 1u))) lock_apply(a, t, h->at);
+    if(h->at != a->ov_at[t]) lock_apply(a, t, h->at);
     switch(h->kind) {
     case HIT_DRUM:
         drum_hit(a, t, h->lane, h->vel);
@@ -1835,6 +1877,7 @@ static void fire_step(KAudio *a, int step)
         if(pat != a->loop_pat[t]) { a->loop_pat[t] = (uint8_t)pat; a->loop_n[t] = 0; }   /* the passes: from its first (begun, switched to) */
         else if(step == 0) a->loop_n[t]++;
         if(a->ov_at[t] != 0xFF && a->ov_at[t] != at) lock_off(a, t);   /* the step before's locks let go */
+        lock_apply(a, t, at);   /* motion held from its step, then this step's locks */
         if(a->cond_next[t] && a->early_at[t] == at) go = a->cond_next[t] == 1;   /* (thrown in the step before, for its early hits) */
         else go = cond_now(a, t, pat, step, a->loop_n[t]);
         a->cond_next[t] = 0;
