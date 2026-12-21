@@ -163,7 +163,7 @@ static int has_head2(const KApp *a)
 }
 /* a page drawn as its own controls, no cards under it: a screen with no knobs to stand for (the Switch), on the pages that have
  * such a view (the mixer's strips) */
-int no_cards(const KApp *a) { return a && (a->page == K_PAGE_SONG || a->page == K_PAGE_MOTION || (a->page == K_PAGE_ROLL && (a->lay & K_LAY_ROLL_CELLS)) || (a->page == K_PAGE_MIXER && (a->lay & K_LAY_MIX_KEYS)) || (prof && !prof->knobs && cv.w >= 600 && (a->page == K_PAGE_MIXER || a->page == K_PAGE_FX))); }   /* (a big screen: every control its own target; SONG: none, its knobs are its tracks) */
+int no_cards(const KApp *a) { return a && (a->page == K_PAGE_SONG || (a->page == K_PAGE_ROLL && (a->lay & K_LAY_ROLL_CELLS)) || (a->page == K_PAGE_MIXER && (a->lay & K_LAY_MIX_KEYS)) || (prof && !prof->knobs && cv.w >= 600 && (a->page == K_PAGE_MIXER || a->page == K_PAGE_FX))); }   /* (a big screen: every control its own target; SONG: none, its knobs are its tracks) */
 /* the FX page on a screen with cards, the insert in hand an effect with a layout of its own for this screen (K_LPAGE_FX): its
  * widgets are its controls, no cards under them (as SOUND's with a plugin's layout) */
 static int fx_own(const KApp *a)   /* the FX page: no cards on any device (): its slots' knobs are the controls, as SOUND's rows */

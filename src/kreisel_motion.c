@@ -168,6 +168,39 @@ int k_motion_key(const KApp *a, KPage page, int i, int *lane, int *k)
 
 int k_motion_free(const KApp *a) { return a ? K_MOTIONS - a->n_motion : 0; }
 
+int k_auto_rows(const KApp *a, int t, int pat, KAutoRow *out, int max)
+{
+    int i, n = 0, j;
+    if (!a || !out || max <= 0 || t < 0 || t >= K_TRACKS) return 0;
+    pat &= 3;
+    for (i = 0; i < a->n_motion && n < max; i++) {
+        const KMotion *m = &a->motion[i];
+        if (m->track == t && (m->at >> 4) == pat) out[n++] = (KAutoRow){0, (uint8_t)i, m->at, m->lane, m->k, m->v};
+    }
+    for (i = 0; i < a->n_locks && n < max; i++) {
+        const KLock *l = &a->locks[i];
+        if (l->track == t && (l->at >> 4) == pat) out[n++] = (KAutoRow){K_AUTO_LOCK, (uint8_t)i, l->at, l->lane, l->k, l->v};
+    }
+    for (i = 1; i < n; i++) {
+        const KAutoRow s = out[i];
+        for (j = i; j > 0; j--) {
+            const KAutoRow *p = &out[j - 1];
+            if (p->at < s.at || (p->at == s.at && p->lock < s.lock) || (p->at == s.at && p->lock == s.lock && p->k <= s.k)) break;
+            out[j] = out[j - 1];
+        }
+        out[j] = s;
+    }
+    return n;
+}
+
+void k_motion_clear(KApp *a, int t, int pat)
+{
+    int i;
+    if (!a || t < 0 || t >= K_TRACKS) return;
+    for (i = a->n_motion - 1; i >= 0; i--)
+        if (a->motion[i].track == t && (a->motion[i].at >> 4) == (pat & 3)) k_motion_del(a, i);
+}
+
 void k_motion_snap(KApp *a)
 {
     int t;

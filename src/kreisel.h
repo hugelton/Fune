@@ -760,6 +760,10 @@ void k_motion_record(KApp *app, KPage page, int i);                    /* REC an
 void k_motion_snap(KApp *app);                                         /* keep the sound's own values before a recorded turn */
 void k_motion_restore(KApp *app);                                      /* the recording pass ended: those values back */
 int k_motion_free(const KApp *app);
+#define K_AUTO_LOCK 1
+typedef struct { uint8_t lock, idx, at, lane, k; int16_t v; } KAutoRow;   /* one row of MOTION: a motion event, or a lock of the same pattern */
+int k_auto_rows(const KApp *app, int t, int pat, KAutoRow *out, int max);
+void k_motion_clear(KApp *app, int t, int pat);   /* the track's motion events of that pattern */
 int k_step_sounds(const KApp *app, int t, int at, int lane);         /* a note starts there (a drum track: the lane hits there) */
 /* holding a step (the knobs on that step alone): every device's way. hold: step s of the pattern in hand (-1: let go; a let go with
  * no turn switches it, as a press did before). While held: k_hold_turn the card k turned (a drum track's K1 the strength), k_hold_reset

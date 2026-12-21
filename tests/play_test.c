@@ -505,6 +505,9 @@ int main(void)
         assert(a.page == K_PAGE_MOTION);
         k_dispatch(&a, (KAction){K_ACT_ACCEPT, 0, 0, 150});
         assert(a.n_motion == 0);
+        assert(k_motion_set(&a, 0, 2, 0, 12, 30) && k_motion_set(&a, 0, 6, 0, 12, 80));
+        k_dispatch(&a, (KAction){K_ACT_TYPE_DELTA, 1, 0, 160});
+        assert(a.n_motion == 0);
     }
     test_knob_speed();
     printf("play_test ok\n");

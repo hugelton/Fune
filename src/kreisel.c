@@ -523,7 +523,7 @@ int k_engine_macro(int index, int k) {   /* an engine's macros are its own decla
     return m < k_engine_at(index)->nparams ? m : 0;
 }
 int k_page_rowed(KPage page) { return K_IS_HOME(page) || page == K_PAGE_SOUND || page == K_PAGE_EDIT || page == K_PAGE_ENV1 || page == K_PAGE_ENV2 || page == K_PAGE_FX || page == K_PAGE_LFO || page == K_PAGE_LFO2 || page == K_PAGE_MOD; }
-int k_param_count(KPage page) { return page == K_PAGE_HOME ? 4 : K_IS_HOME(page) ? K_HOME_ITEMS :   /* (HOME: the macros alone; TRACKS: the levels, pans, colours too) */ page == K_PAGE_SONG ? 0 : page == K_PAGE_CLOCK ? 3 : page == K_PAGE_STEP || page == K_PAGE_DRUM ? 4 :   /* (SONG: no cards, its knobs are its tracks) */ page == K_PAGE_SOUND ? K_ENGINE_PARAMS : page == K_PAGE_EDIT || page == K_PAGE_ENV1 || page == K_PAGE_ENV2 ? 8 : page == K_PAGE_FX ? K_FX_ITEMS : page == K_PAGE_LFO ? 8 : page == K_PAGE_ARP ? 5 : page == K_PAGE_LFO2 ? 8 : page == K_PAGE_MOD ? 12 : page == K_PAGE_VOICE || page == K_PAGE_CHORD ? 2 : page == K_PAGE_MOTION ? 0 : 4; }
+int k_param_count(KPage page) { return page == K_PAGE_HOME ? 4 : K_IS_HOME(page) ? K_HOME_ITEMS :   /* (HOME: the macros alone; TRACKS: the levels, pans, colours too) */ page == K_PAGE_SONG ? 0 : page == K_PAGE_CLOCK ? 3 : page == K_PAGE_STEP || page == K_PAGE_DRUM ? 4 :   /* (SONG: no cards, its knobs are its tracks) */ page == K_PAGE_SOUND ? K_ENGINE_PARAMS : page == K_PAGE_EDIT || page == K_PAGE_ENV1 || page == K_PAGE_ENV2 ? 8 : page == K_PAGE_FX ? K_FX_ITEMS : page == K_PAGE_LFO ? 8 : page == K_PAGE_ARP ? 5 : page == K_PAGE_LFO2 ? 8 : page == K_PAGE_MOD ? 12 : page == K_PAGE_VOICE || page == K_PAGE_CHORD ? 2 : page == K_PAGE_MOTION ? 4 : 4; }
 static int drum_kit(const KApp *a) { return k_engine_uid(a->sound[a->track]) == K_UID('D', 'R', 'U', 'M') && !k_track_missing(a, a->track); }   /* Kreisel's DRUM */
 /* PHASE has three envelopes, as phase-distortion synths have them: DCO (pitch), DCW (wave), DCA (level), on one ENV page of three rows. They are kept where
  * the songs had them: DCW ENV 1's A D S R, DCA ENV 2's, DCO ENV 2's items 4 .. 7 (saved with ENV 2 since 2026-11-06). */
@@ -2177,30 +2177,33 @@ static void dispatch(KApp *a,KAction e) {
         }
         if(e.type==K_ACT_VALUE_DELTA&&a->focus[a->focused].kind!=K_NODE_PARAM)for(i=0;i<a->focus_count;i++)if(a->focus[i].kind==K_NODE_PARAM){a->focused=i;break;}
     }
-    if(a->page==K_PAGE_MOTION && (e.type==K_ACT_FOCUS_NEXT||e.type==K_ACT_FOCUS_PREV||e.type==K_ACT_LEFT||e.type==K_ACT_RIGHT||e.type==K_ACT_PARAM_DELTA||e.type==K_ACT_ACCEPT||e.type==K_ACT_UP||e.type==K_ACT_DOWN)){
-        uint8_t idx[K_MOTIONS];
-        const int t=a->track,pat=a->pattern[t]&3,n=k_motion_rows(a,t,pat,idx,K_MOTIONS);
+    if(a->page==K_PAGE_MOTION && (e.type==K_ACT_FOCUS_NEXT||e.type==K_ACT_FOCUS_PREV||e.type==K_ACT_LEFT||e.type==K_ACT_RIGHT||e.type==K_ACT_PARAM_DELTA||e.type==K_ACT_ACCEPT||e.type==K_ACT_UP||e.type==K_ACT_DOWN||e.type==K_ACT_TYPE_DELTA)){
+        KAutoRow row[K_MOTIONS+K_LOCKS];
+        const int t=a->track,pat=a->pattern[t]&3,n=k_auto_rows(a,t,pat,row,K_MOTIONS+K_LOCKS);
         int sel=a->motion_sel;
         if(sel<0)sel=0;
         if(sel>n)sel=n;
-        if(e.type==K_ACT_FOCUS_NEXT||e.type==K_ACT_RIGHT||e.type==K_ACT_DOWN)sel=sel<n?sel+1:0;
+        if(e.type==K_ACT_TYPE_DELTA)k_motion_clear(a,t,pat);
+        else if(e.type==K_ACT_FOCUS_NEXT||e.type==K_ACT_RIGHT||e.type==K_ACT_DOWN)sel=sel<n?sel+1:0;
         else if(e.type==K_ACT_FOCUS_PREV||e.type==K_ACT_LEFT||e.type==K_ACT_UP)sel=sel>0?sel-1:n;
         else if(e.type==K_ACT_ACCEPT){
-            if(sel==n){int lane=0,k=0,at=(pat<<4)|(a->step>=0?a->step&15:0);if(k_motion_target(a,t,0,&lane,&k))k_motion_set(a,t,at,lane,k,k_motion_base(a,t,lane,k));}
-            else k_motion_del(a,idx[sel]);
+            if(sel==n){int lane=0,k=0,at=(pat<<4)|(a->step>=0?a->step&15:a->cur[t]&15);if(k_motion_target(a,t,0,&lane,&k))k_motion_set(a,t,at,lane,k,k_motion_base(a,t,lane,k));}
+            else if(row[sel].lock)k_lock_clear(a,t,row[sel].at,row[sel].lane,row[sel].k);
+            else k_motion_del(a,row[sel].idx);
         }else if(e.type==K_ACT_PARAM_DELTA&&e.b){
             const int d=a->turn_steps?a->turn_steps:e.b;
             if(e.a==3)a->motion_on^=(uint8_t)(1u<<t);
-            else if(sel<n){
-                KMotion *m=&a->motion[idx[sel]];
-                if(e.a==0){int st=clamp((m->at&15)+(d>0?1:-1),0,K_STEPS-1);m->at=(uint8_t)((m->at&0xF0)|st);a->motion_gen++;}
-                else if(e.a==1){int lane=m->lane,k=m->k,ni,nt=k_motion_targets(a,t);for(ni=0;ni<nt;ni++){int ln,kk;if(k_motion_target(a,t,ni,&ln,&kk)&&kk==k&&ln==m->lane)break;}ni=clamp(ni+(d>0?1:-1),0,nt-1);if(k_motion_target(a,t,ni,&lane,&k)){m->k=(uint8_t)k;m->lane=(uint8_t)lane;m->v=(int16_t)k_motion_base(a,t,lane,k);a->motion_gen++;}}
+            else if(sel<n&&!row[sel].lock){
+                KMotion *m=&a->motion[row[sel].idx];
+                if(e.a==0){int st=clamp((m->at&15)+(d>0?1:-1),0,K_STEPS-1),dup;m->at=(uint8_t)((m->at&0xF0)|st);a->motion_gen++;dup=k_motion_find(a,t,m->at,m->lane,m->k);if(dup>=0&&dup!=row[sel].idx)k_motion_del(a,dup);}
+                else if(e.a==1){int lane=m->lane,k=m->k,ni,nt=k_motion_targets(a,t),dup;for(ni=0;ni<nt;ni++){int ln,kk;if(k_motion_target(a,t,ni,&ln,&kk)&&kk==k&&ln==m->lane)break;}ni=clamp(ni+(d>0?1:-1),0,nt-1);if(k_motion_target(a,t,ni,&lane,&k)){m->k=(uint8_t)k;m->lane=(uint8_t)lane;a->motion_gen++;dup=k_motion_find(a,t,m->at,m->lane,m->k);if(dup>=0&&dup!=row[sel].idx)k_motion_del(a,dup);}}
                 else if(e.a==2)k_motion_set(a,t,m->at,m->lane,m->k,m->v+d);
-            }else if(e.a==0||e.a==2){int lane=0,k=0,at=(pat<<4)|(a->cur[t]&15);if(k_motion_target(a,t,0,&lane,&k))k_motion_set(a,t,at,lane,k,k_motion_base(a,t,lane,k));}
+            }else if(sel<n&&row[sel].lock&&e.a==2)k_lock_set(a,t,row[sel].at,row[sel].lane,row[sel].k,row[sel].v+d);
+            else if(sel==n&&(e.a==0||e.a==2)){int lane=0,k=0,at=(pat<<4)|(a->cur[t]&15);if(k_motion_target(a,t,0,&lane,&k))k_motion_set(a,t,at,lane,k,k_motion_base(a,t,lane,k));}
         }
         a->motion_sel=(int8_t)sel;
         if(a->motion_sel<a->motion_off)a->motion_off=(uint8_t)a->motion_sel;
-        if(a->motion_sel>=a->motion_off+7)a->motion_off=(uint8_t)(a->motion_sel-6);
+        if(a->motion_sel>=a->motion_off+6)a->motion_off=(uint8_t)(a->motion_sel-5);
         return;
     }
     if(a->page==K_PAGE_SONG && (e.type==K_ACT_FOCUS_NEXT||e.type==K_ACT_FOCUS_PREV||e.type==K_ACT_LEFT||e.type==K_ACT_RIGHT||e.type==K_ACT_PARAM_DELTA)){
