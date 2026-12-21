@@ -136,7 +136,14 @@ static void wtrak(W *w, const KApp *a, int t, int as)
     wtag(w, TAG('T', 'R', 'A', 'K')); w16(w, 1 + 4 + 1 + 1 + 1 + 1 + (unsigned)e->nparams * 3u + lb);
     w8(w, (unsigned)as); w32(w, e->uid); w8(w, (unsigned)k_plugin_at(a->sound[t])->version);
     w8(w, (unsigned)clampi(a->tcolor[t], 0, 255)); w8(w, (unsigned)clampi(a->pattern[t], 0, 255)); w8(w, e->nparams);
-    for (i = 0; i < e->nparams; i++) { w16(w, k_param_id(e->edit[i].label)); wbias(w, a->params[t][K_PAGE_SOUND][4 + i]); }
+    for (i = 0; i < e->nparams; i++) {
+        int v = a->params[t][K_PAGE_SOUND][4 + i];
+        if (e->uid == K_UID('K', 'F', 'M', '6') && i >= 4) {
+            const int op = clampi(a->params[t][K_PAGE_SOUND][4 + 3], 1, 6) - 1;
+            v = a->fm6[t][op][i - 4];
+        }
+        w16(w, k_param_id(e->edit[i].label)); wbias(w, v);
+    }
     wlanes(w, a, t, lm);
 }
 /* PRMS for track t (as `as`): what differs from the default, on the pages `mask` has (bit = PAGES[] index) */
@@ -213,7 +220,7 @@ static size_t song_track_max(void)
 size_t k_song_max_size(void)
 {
     return HDR + (CH_HDR + 6) + (CH_HDR + K_SCENES * (2 + (K_TRACKS + 1) / 2)) + (CH_HDR + 1 + K_CHAIN * 2 + 1) + (CH_HDR + K_NAME_LEN) +
-           K_TRACKS * song_track_max() + (CH_HDR + K_LOCKS * 4) + (CH_HDR + K_HITX * 3) + (CH_HDR + 1 + K_MOTIONS * 4) + CRCLEN;   /* (GLOB, SCN2, CHAN, NAME, the tracks, LOCK, HITX, MOTN) */
+           K_TRACKS * song_track_max() + K_TRACKS * (CH_HDR + 1 + 24) + (CH_HDR + K_LOCKS * 4) + (CH_HDR + K_HITX * 3) + (CH_HDR + 1 + K_MOTIONS * 4) + CRCLEN;   /* (GLOB, SCN2, CHAN, NAME, the tracks, FM6P, LOCK, HITX, MOTN) */
 }
 /* the track's lanes are its data (DRM2), not its notes: a drum engine, or a missing plugin that was saved with a drum's lanes */
 static int song_drum(const KApp *a, int t) { return k_track_missing(a, t) ? trak_lanes(a, t) > 0 : k_is_drum(a, t); }
@@ -359,6 +366,12 @@ size_t k_song_save(const KApp *a, uint8_t *buf, size_t cap)
     wname(&w, a->song_name);
     for (t = 0; t < K_TRACKS; t++) {
         wtrak(&w, a, t, t);
+        if (k_engine_uid(a->sound[t]) == K_UID('K', 'F', 'M', '6')) {
+            int o, j;
+            wtag(&w, TAG('F', 'M', '6', 'P')); w16(&w, 1 + 24);
+            w8(&w, (unsigned)t);
+            for (o = 0; o < 6; o++) for (j = 0; j < 4; j++) wbias(&w, a->fm6[t][o][j]);
+        }
         wseq_notes(&w, a, t, 1);
         wprms(&w, a, t, t, ALL_PAGES);   /* PRMS: only what differs from the default */
         wseq_cond(&w, a, t);
@@ -442,7 +455,7 @@ static int park_track_chunk(uint32_t tag)
 {
     return tag == TAG('T', 'R', 'A', 'K') || tag == TAG('S', 'T', 'E', 'P') || tag == TAG('R', 'O', 'L', 'L') || tag == TAG('D', 'R', 'U', 'M')
         || tag == TAG('P', 'R', 'M', 'S') || tag == TAG('R', 'O', 'L', '2') || tag == TAG('D', 'R', 'M', '2') || tag == TAG('P', 'R', 'O', 'B')
-        || tag == TAG('C', 'O', 'N', 'D') || tag == TAG('S', 'M', 'P', 'L');
+        || tag == TAG('C', 'O', 'N', 'D') || tag == TAG('S', 'M', 'P', 'L') || tag == TAG('F', 'M', '6', 'P');
 }
 static void park_put(KApp *a, const uint8_t *chunk, size_t n)
 {
@@ -629,6 +642,16 @@ static void load_trak_to(KApp *a, int t, const uint8_t *p, size_t len, int whole
             }
     }
     if (n && p[5] < 2 && e < K_ENGINE_COUNT) trak_v1(a, t, e, got);   /* (a built-in engine's values from before its version 2) */
+    if (k_engine_uid(a->sound[t]) == K_UID('K', 'F', 'M', '6')) {   /* before the lane returns: a synth TRAK has no lanes and leaves here */
+        const int op = clampi(a->params[t][K_PAGE_SOUND][4 + 3], 1, 6) - 1;
+        int o, j;
+        for (o = 0; o < 6; o++) {
+            a->fm6[t][o][0] = (KVal)(o ? 2 : 1);
+            a->fm6[t][o][1] = (KVal)(o == 0 || o == 2 ? 90 : 70);
+            a->fm6[t][o][2] = 80; a->fm6[t][o][3] = 40;
+        }
+        for (j = 0; j < 4; j++) a->fm6[t][op][j] = a->params[t][K_PAGE_SOUND][4 + 4 + j];
+    }
     {   /* an outside drum's lanes (2026-11-12): m, then each lane's m values of the first m parameters above (q: there) */
         const size_t at = 9 + (size_t)p[8] * 3u;
         const int m = at < len ? p[at] : 0;
@@ -994,6 +1017,13 @@ int k_song_load(KApp *a, const uint8_t *buf, size_t n)
             }
             a->motion_on = (uint8_t)(d[0] & ((1u << K_TRACKS) - 1u));
         }
+        else if (tag == TAG('F', 'M', '6', 'P') && len >= 25 && d[0] < K_TRACKS) {
+            int o, j;
+            for (o = 0; o < 6; o++) for (j = 0; j < 4; j++) {
+                const KParamDesc *dsc = &k_engine_at(k_engine_find(K_UID('K', 'F', 'M', '6')))->edit[4 + j];
+                a->fm6[d[0]][o][j] = (KVal)k_param_clamp(dsc, unbias(d[1 + o * 4 + j]));
+            }
+        }
         else if (tag == TAG('P', 'L', 'A', 'Y') && len >= 1) {
             int t2, k, nt = d[0] < K_TRACKS ? d[0] : K_TRACKS;
             for (t2 = 0; t2 < nt && 1 + (t2 + 1) * 24 <= (int)len; t2++) {
@@ -1025,7 +1055,7 @@ size_t k_preset_max_size(void)
     size_t params = 0;
     int i;
     for (i = 0; i < NPAGES; i++) if (sound_mask() >> i & 1u) params += (size_t)pcount(PAGES[i].page) * 3u;
-    return HDR + (CH_HDR + K_NAME_LEN) + (CH_HDR + 1 + 4 + 1 + 1 + 1 + 1 + K_ENGINE_PARAMS * 3) + (CH_HDR + 1 + K_LANES * K_LANE_VALS) + (CH_HDR + 1 + params) + CRCLEN   /* (TRAK's lanes, or KIT) */
+    return HDR + (CH_HDR + K_NAME_LEN) + (CH_HDR + 1 + 4 + 1 + 1 + 1 + 1 + K_ENGINE_PARAMS * 3) + (CH_HDR + 1 + K_LANES * K_LANE_VALS) + (CH_HDR + 1 + params) + (CH_HDR + 1 + 24) + CRCLEN   /* (TRAK's lanes, or KIT, and an FM6 patch) */
 #if K_WITH_SAMPLES
            + (CH_HDR + 1 + K_SMP_NAME)   /* SMPL */
 #endif
@@ -1043,6 +1073,12 @@ size_t k_preset_save(const KApp *a, int t, const char *name, uint8_t *buf, size_
     len_at = w.n; w16(&w, 0);
     wname(&w, name);
     wtrak(&w, a, t, 0);
+    if (k_engine_uid(a->sound[t]) == K_UID('K', 'F', 'M', '6')) {
+        int o, j;
+        wtag(&w, TAG('F', 'M', '6', 'P')); w16(&w, 1 + 24);
+        w8(&w, 0);
+        for (o = 0; o < 6; o++) for (j = 0; j < 4; j++) wbias(&w, a->fm6[t][o][j]);
+    }
     if (k_is_drum(a, t) && !trak_lanes(a, t)) {   /* DRUM's kit (an outside drum's lanes are TRAK's) */
         wtag(&w, TAG('K', 'I', 'T', ' ')); w16(&w, K_LANES * K_LANE_VALS);
         for (l = 0; l < K_LANES; l++) for (j = 0; j < K_LANE_VALS; j++) w8(&w, (unsigned)clampi(a->lane_p[t][l][j], 0, 127));
@@ -1068,7 +1104,13 @@ int k_preset_load(KApp *a, int t, const uint8_t *buf, size_t n)
         size_t len = r16(buf + pos + 4);
         uint32_t tag = TAG(buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]);
         if (tag == TAG('T', 'R', 'A', 'K')) load_trak_to(a, t, d, len, 0);
-        else if (tag == TAG('K', 'I', 'T', ' ') && len >= K_LANES * 9) {
+        else if (tag == TAG('F', 'M', '6', 'P') && len >= 25) {
+            int o, j;
+            for (o = 0; o < 6; o++) for (j = 0; j < 4; j++) {
+                const KParamDesc *dsc = &k_engine_at(k_engine_find(K_UID('K', 'F', 'M', '6')))->edit[4 + j];
+                a->fm6[t][o][j] = (KVal)k_param_clamp(dsc, unbias(d[1 + o * 4 + j]));
+            }
+        } else if (tag == TAG('K', 'I', 'T', ' ') && len >= K_LANES * 9) {
             int l;
             const int nv = len >= K_LANES * K_LANE_VALS ? K_LANE_VALS : 9;   /* (a preset from before PAN: centred) */
             for (l = 0; l < K_LANES; l++) for (j = 0; j < K_LANE_VALS; j++)

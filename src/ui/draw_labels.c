@@ -59,7 +59,7 @@ int ui_param_icon(KPage page, int index)
 int engine_icon(int k)
 {
     static const short I[K_ENGINE_COUNT] = {GI_ENG_ANALOG, GI_ENG_PHASE, GI_ENG_TRIO, GI_ENG_LOFI, GI_ENG_WHEEL,
-                                            GI_ENG_PHASE, GI_P_GENERIC, GI_P_NOISE};   /* (the table's order; Formant: the owner draws its icon) */
+                                            GI_ENG_PHASE, GI_P_GENERIC, GI_P_GENERIC, GI_P_NOISE};   /* (the table's order; Formant and FM6: a plain icon) */
     return (unsigned)k < K_ENGINE_COUNT ? I[k] : GI_P_GENERIC;
 }
 /* the preset of a track that plays none (no factory or user preset picked): INIT, as a synth's init patch (the names each

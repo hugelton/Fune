@@ -76,6 +76,7 @@ static track_t trk[NPART];
 #include "eng_ktrio.c"          /* Kreisel's own TRIO */
 #include "eng_korgan.c"         /* Kreisel's own ORGAN */
 #include "eng_kfm2.c"           /* Kreisel's own 2-operator FM */
+#include "eng_kfm6.c"           /* six-operator FM */
 #include "k_formant.h"
 #include "eng_kformant.c"       /* Kreisel's own Formant: a sung vowel (every device, the FM-1 too: 2026-11-21) */
 #if K_WITH_SAMPLES
@@ -96,9 +97,10 @@ static track_t trk[NPART];
 const KPlugin K_BUILTIN_PLUGINS[K_ENGINE_COUNT] = {
     K_BUILTIN_SYNTH(0, &ENG_KANALOG, 2), K_BUILTIN_SYNTH(1, &ENG_KPHASE, 2), K_BUILTIN_SYNTH(2, &ENG_KTRIO, 2), K_BUILTIN_SYNTH(3, &ENG_KLOFI, 2),
     K_BUILTIN_SYNTH(4, &ENG_KORGAN, 1),
-    K_BUILTIN_SYNTH(K_ENGINE_COUNT - 3, &ENG_KFM2, 1), K_BUILTIN_SYNTH(K_ENGINE_COUNT - 2, &ENG_KFORMANT, 1),
+    K_BUILTIN_SYNTH(K_ENGINE_COUNT - 4, &ENG_KFM2, 1), K_BUILTIN_SYNTH(K_ENGINE_COUNT - 3, &ENG_KFORMANT, 1),
+    K_BUILTIN_SYNTH(K_ENGINE_COUNT - 2, &ENG_KFM6, 1),
     {sizeof(KPlugin), K_PLUGIN_ABI, 1, K_PLUG_DRUM, &K_ENGINE[K_ENGINE_COUNT - 1], 0, FS, 0, 0, 0, 0, 0}};   /* DRUM: its pieces are the host's (drum_kreisel.c) */
-_Static_assert(K_ENGINE_COUNT == 8, "K_BUILTIN_PLUGINS lists every built-in engine");
+_Static_assert(K_ENGINE_COUNT == 9, "K_BUILTIN_PLUGINS lists every built-in engine");
 #if K_WITH_SAMPLES
 /* the Sampler's record: not among the built-in engines (their table is the FM-1's too), registered by the platform as the host's
  * own (k_plugin_register_host): its id is Hügelton's */
@@ -531,6 +533,21 @@ void k_audio_sync(KAudio *a, const KApp *p)
         if(!is_drum(sound)) {
             a->eng_req[t] = (uint8_t)sound;
             for(i = 0; i < K_ENGINE_PARAMS; ++i) tp[P_E0 + i] = (int16_t)p->params[t][K_PAGE_SOUND][4 + i];
+            memcpy(a->fm6[t], p->fm6[t], sizeof a->fm6[t]);
+            memcpy(fm6_opv[t], p->fm6[t], sizeof fm6_opv[t]);
+            if (k_engine_uid(sound) == K_UID('K', 'F', 'M', '6')) {
+                int op, any = 0;
+                for (op = 0; op < 6; op++) any |= fm6_opv[t][op][0] | fm6_opv[t][op][1] | fm6_opv[t][op][2] | fm6_opv[t][op][3];
+                if (!any) for (op = 0; op < 6; op++) {   /* a track switched without the defaults: the init patch. Levels alone at 0 stay silent */
+                    fm6_opv[t][op][0] = (int16_t)(op ? 2 : 1);
+                    fm6_opv[t][op][1] = (int16_t)(op == 0 || op == 2 ? 90 : 70);
+                    fm6_opv[t][op][2] = 80; fm6_opv[t][op][3] = 40;
+                }
+            }
+            if (k_engine_uid(sound) == K_UID('K', 'F', 'M', '6')) {
+                const int op = bound(p->params[t][K_PAGE_SOUND][4 + 3], 1, 6) - 1;
+                for (i = 0; i < 4; i++) tp[P_E0 + 4 + i] = p->fm6[t][op][i];
+            }
             if(sound != K_SOUND_FALLBACK && sound < K_ENGINE_COUNT && (k_engine_at(sound)->nomod & K_LFO_OWN)) {   /* its LFO depths 1 .. 4, as its values past its own (K_LFO_OWN) */
                 const int n0 = k_engine_at(sound)->nparams;
                 for(i = 1; i < K_LFO_OWN_N && n0 + i - 1 < K_ENGINE_PARAMS; ++i) tp[P_E0 + n0 + i - 1] = (int16_t)bound(p->params[t][K_PAGE_LFO][K_LFO_OWN_SLOT + i], -64, 63);
@@ -1085,6 +1102,10 @@ static uint32_t track_block(KAudio *a, int ti, int32_t *out)
         for(i = 0; i < K_ENGINE_PARAMS; i++) { pe_new[i] = tpe(a, ti, i); t->p[P_E0 + i] = t->pe_old[i]; }
     } else if(a->ov_mask[ti]) {                         /* (a step's locks over the track's values) */
         for(i = 0; i < K_ENGINE_PARAMS; i++) t->p[P_E0 + i] = t->pe_old[i] = tpe(a, ti, i);
+        if (k_engine_uid(a->sound[ti]) == K_UID('K', 'F', 'M', '6')) {   /* the operator OP selects: RATIO LEVL ATK REL */
+            const int op = bound(t->p[P_E3], 1, 6) - 1;
+            for (i = 0; i < 4; i++) if (a->ov_mask[ti] >> (4 + i) & 1u) fm6_opv[ti][op][i] = t->p[P_E0 + 4 + i];
+        }
     } else {
         for(i = 0; i < K_ENGINE_PARAMS; i++) t->p[P_E0 + i] = t->pe_old[i] = tp[P_E0 + i];
     }

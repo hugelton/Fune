@@ -20,7 +20,7 @@
 #define K_SONG_SLOTS 6
 #define K_USER_PRESETS 24
 #if K_WITH_SAMPLES
-#define K_SAVE_BUF ((896 + 136) * K_TRACKS + 6 + 1 + K_MOTIONS * 4)   /* (Linux and macOS: a Sampler track's SMPL too, and the motion chunk) */
+#define K_SAVE_BUF ((896 + 136) * K_TRACKS + 6 + 1 + K_MOTIONS * 4 + K_TRACKS * (6 + 1 + 24))   /* (Linux and macOS: a Sampler track's SMPL, motion, and an FM6 patch a track) */
 #else
 #define K_SAVE_BUF (896 * K_TRACKS)   /* the FM-1 song slot (3584 at four tracks). A song with motion may exceed the theoretical size without it; a save that does not fit is refused */
 #endif

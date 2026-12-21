@@ -496,6 +496,7 @@ static void engine_defaults(KApp *a,int t) {
     int i;
     a->missing[t].uid=0;   /* another engine chosen: what the missing plugin held is let go, as a DAW does on a replace */
     for(i=0;i<K_ENGINE_PARAMS;i++)a->params[t][K_PAGE_SOUND][4+i]=i<k_engine_at(a->sound[t])->nparams?k_engine_at(a->sound[t])->edit[i].def:0;   /* items 4..: its rows */
+    if(k_engine_uid(a->sound[t])==K_UID('K','F','M','6')){int op;for(op=0;op<6;op++){a->fm6[t][op][0]=op?2:1;a->fm6[t][op][1]=(uint8_t)(op==0||op==2?90:70);a->fm6[t][op][2]=80;a->fm6[t][op][3]=40;}}
     if(a->plug_lane_uid[t]==k_engine_uid(a->sound[t]))a->plug_lane_uid[t]=0;   /* (an outside drum's lanes: at the defaults too) */
     /* an organ (KEngine.gate) plays its own gate (kreisel_audio.c): the track's ENV 1 is left as it was, for the next engine */
 }
