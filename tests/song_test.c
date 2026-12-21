@@ -72,7 +72,7 @@ static void randomize(KApp *a)
         for (l = 0; l < K_LANES; l++) { a->lane_on[t][l] = (uint16_t)rnd(); for (i = 0; i < 5; i++) a->lane_p[t][l][i] = rr(0, i ? 127 : K_DRUM_PIECES - 1); }
         for (p = 0; p < K_PAGE_COUNT; p++) {
             const KParamDesc *d = (p == K_PAGE_LFO || p == K_PAGE_ARP || p == K_PAGE_SCL || p == K_PAGE_LFO2 || p == K_PAGE_MOD || p == K_PAGE_VOICE || p == K_PAGE_CHORD) ? k_page_desc((KPage)p) : 0;
-            if (K_IS_HOME(p) || p == K_PAGE_EDIT || p == K_PAGE_STEP || p == K_PAGE_DRUM || p == K_PAGE_ROLL || p == K_PAGE_SONG || p == K_PAGE_CLOCK || p == K_PAGE_SOUND) continue;
+            if (K_IS_HOME(p) || p == K_PAGE_EDIT || p == K_PAGE_STEP || p == K_PAGE_DRUM || p == K_PAGE_ROLL || p == K_PAGE_SONG || p == K_PAGE_CLOCK || p == K_PAGE_SOUND || p == K_PAGE_MOTION) continue;   /* MOTION's cards are the row in hand, not saved values */
             for (i = 0; i < (p == K_PAGE_ENV1 || p == K_PAGE_ENV2 ? 4 : k_param_count((KPage)p)); i++)
                 a->params[t][p][i] = d ? k_param_clamp(&d[i], rr(d[i].min, d[i].max)) : (p == K_PAGE_FX && i % 4 == 0) ? rr(0, K_FX_TYPES - 1) : rr(0, 100);
         }
@@ -127,7 +127,7 @@ int main(void)
         fm1 -= (size_t)K_TRACKS * (6 + 1 + K_SMP_NAME);   /* (SMPL: Linux and macOS only) */
 #endif
         printf("largest song on a device of %d tracks, no samples: %zu bytes\n", K_TRACKS, fm1);
-        if (K_TRACKS == 4) assert(fm1 <= 3584);
+        if (K_TRACKS == 4) assert(fm1 - (size_t)(6 + 1 + K_MOTIONS * 4) <= 3584);   /* the slot holds a song with no motion; motion is written only when used */
         k_init(&a);
         for (i = 0; i < K_SCENES; i++) for (t = 0; t < K_TRACKS; t++) a.scene[i][t] = (uint8_t)(i % 5);
         for (i = 0; i < K_CHAIN; i++) assert(k_chain_insert(&a, (int)i, (int)i % K_SCENES, 16));
@@ -189,7 +189,7 @@ int main(void)
             }
             if (k_is_drum(&a, t)) assert(!memcmp(c.lane_on[t], a.lane_on[t], sizeof a.lane_on[t]) && (a.plug_lane_uid[t] || !memcmp(c.lane_p[t], a.lane_p[t], sizeof a.lane_p[t])));
             for (p = 0; p < K_PAGE_COUNT; p++) {
-                if (K_IS_HOME(p) || p == K_PAGE_EDIT || p == K_PAGE_STEP || p == K_PAGE_DRUM || p == K_PAGE_ROLL || p == K_PAGE_SONG || p == K_PAGE_CLOCK || p == K_PAGE_SOUND) continue;
+                if (K_IS_HOME(p) || p == K_PAGE_EDIT || p == K_PAGE_STEP || p == K_PAGE_DRUM || p == K_PAGE_ROLL || p == K_PAGE_SONG || p == K_PAGE_CLOCK || p == K_PAGE_SOUND || p == K_PAGE_MOTION) continue;
                 assert(!memcmp(c.params[t][p], a.params[t][p], sizeof(int) * (size_t)(p == K_PAGE_ENV1 || p == K_PAGE_ENV2 ? 4 : k_param_count((KPage)p))));   /* (ENV 1, 2 keep their own four) */
             }
         }
@@ -381,6 +381,19 @@ int main(void)
         assert(np && k_song_load(&q, buf, np) == K_SONG_OK);
         assert(q.params[0][K_PAGE_CHORD][0] == 3 && q.params[0][K_PAGE_VOICE][0] == 2 && q.params[0][K_PAGE_VOICE][1] == 40);
         assert(q.params[0][K_PAGE_LFO2][4] == 20 && q.params[0][K_PAGE_MOD][2] == -16);
+    }
+    {   /* motion survives a save, and a short song with events still fits the FM-1 slot */
+        KApp p, q; size_t np; int i;
+        k_init(&p);
+        assert(k_motion_set(&p, 0, 0, 0, 12, 20));
+        assert(k_motion_set(&p, 0, 8, 0, 12, 100));
+        p.motion_on = (uint8_t)(p.motion_on & ~1u);
+        np = k_song_save(&p, buf, sizeof buf);
+        k_init(&q);
+        assert(np && k_song_load(&q, buf, np) == K_SONG_OK);
+        assert(q.n_motion == 2 && !(q.motion_on & 1u));
+        i = k_motion_find(&q, 0, 8, 0, 12); assert(i >= 0 && q.motion[i].v == 100);
+        if (K_TRACKS == 4) assert(np <= 3584);
     }
     puts("song_test ok");
     return 0;

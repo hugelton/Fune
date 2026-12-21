@@ -490,6 +490,25 @@ int main(void)
     test_reset();
     test_scale();
     test_chord();
+    {   /* REC while playing writes motion at the step, and stop puts the sound's own value back */
+        static KApp a; int was;
+        k_init(&a); k_open_page(&a, K_PAGE_SOUND); a.track = 0;
+        was = a.params[0][K_PAGE_SOUND][4];
+        a.recording = 1; a.playing = 1; a.step = 3;
+        k_dispatch(&a, (KAction){K_ACT_PARAM_DELTA, 0, 8, 10});
+        assert(a.n_motion == 1 && a.params[0][K_PAGE_SOUND][4] != was);
+        k_dispatch(&a, (KAction){K_ACT_PLAY, 0, 0, 20});
+        assert(!a.playing && a.params[0][K_PAGE_SOUND][4] == was && a.n_motion == 1);
+        k_open_page(&a, K_PAGE_STEP);
+        k_dispatch(&a, (KAction){K_ACT_PAGE_GROUP_DOWN, K_GROUP_PATTERN, 0, 100});
+        k_dispatch(&a, (KAction){K_ACT_PAGE_GROUP_UP, K_GROUP_PATTERN, 0, 140});
+        assert(a.page == K_PAGE_MOTION);
+        k_dispatch(&a, (KAction){K_ACT_ACCEPT, 0, 0, 150});
+        assert(a.n_motion == 0);
+        assert(k_motion_set(&a, 0, 2, 0, 12, 30) && k_motion_set(&a, 0, 6, 0, 12, 80));
+        k_dispatch(&a, (KAction){K_ACT_TYPE_DELTA, 1, 0, 160});
+        assert(a.n_motion == 0);
+    }
     test_knob_speed();
     printf("play_test ok\n");
     return 0;

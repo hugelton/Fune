@@ -213,7 +213,7 @@ static size_t song_track_max(void)
 size_t k_song_max_size(void)
 {
     return HDR + (CH_HDR + 6) + (CH_HDR + K_SCENES * (2 + (K_TRACKS + 1) / 2)) + (CH_HDR + 1 + K_CHAIN * 2 + 1) + (CH_HDR + K_NAME_LEN) +
-           K_TRACKS * song_track_max() + (CH_HDR + K_LOCKS * 4) + (CH_HDR + K_HITX * 3) + CRCLEN;   /* (GLOB, SCN2, CHAN, NAME, the tracks, LOCK, HITX) */
+           K_TRACKS * song_track_max() + (CH_HDR + K_LOCKS * 4) + (CH_HDR + K_HITX * 3) + (CH_HDR + 1 + K_MOTIONS * 4) + CRCLEN;   /* (GLOB, SCN2, CHAN, NAME, the tracks, LOCK, HITX, MOTN) */
 }
 /* the track's lanes are its data (DRM2), not its notes: a drum engine, or a missing plugin that was saved with a drum's lanes */
 static int song_drum(const KApp *a, int t) { return k_track_missing(a, t) ? trak_lanes(a, t) > 0 : k_is_drum(a, t); }
@@ -379,6 +379,21 @@ size_t k_song_save(const KApp *a, uint8_t *buf, size_t cap)
     }
 #endif
     wseq_pools(&w, a, -1);
+    {   /* MOTN: motion events, 4 bytes each (at, track << 4 | lane, value code, value + 128), and which tracks play them.
+         * Written when there is an event or a track has play turned off. */
+        int nm = a->n_motion, off = a->motion_on != (uint8_t)((1u << K_TRACKS) - 1u);
+        if (nm > K_MOTIONS) nm = K_MOTIONS;
+        if (nm || off) {
+            wtag(&w, TAG('M', 'O', 'T', 'N')); w16(&w, (unsigned)(1 + nm * 4));
+            w8(&w, a->motion_on & ((1u << K_TRACKS) - 1u));
+            for (i = 0; i < nm; i++) {
+                const KMotion *m = &a->motion[i];
+                w8(&w, m->at); w8(&w, (unsigned)((m->track & 7u) << 4 | (m->lane & 7u)));
+                w8(&w, m->k == K_LOCK_LEVEL ? LOCK_FILE_LEVEL : m->k == K_LOCK_PAN ? LOCK_FILE_PAN : m->k);
+                wbias(&w, m->v);
+            }
+        }
+    }
     {   /* PLAY: LFO 2, the matrix, the voice and the chord keys, packed so a full song still fits the FM-1 slot. Written only when a track is off its defaults */
         int any = 0, t2, k;
         for (t2 = 0; t2 < K_TRACKS && !any; t2++) {
@@ -965,6 +980,20 @@ int k_song_load(KApp *a, const uint8_t *buf, size_t n)
         else if (tag == TAG('L', 'O', 'C', 'K')) load_lock(a, d, len);
         else if (tag == TAG('H', 'I', 'T', 'X')) load_hitx(a, d, len);
         else if (tag == TAG('N', 'A', 'M', 'E')) load_name(a->song_name, d, len);
+        else if (tag == TAG('M', 'O', 'T', 'N') && len >= 1) {
+            size_t q;
+            a->motion_on = (uint8_t)(d[0] & ((1u << K_TRACKS) - 1u));
+            a->n_motion = 0;
+            for (q = 1; q + 4 <= len && a->n_motion < K_MOTIONS; q += 4) {
+                const int at = d[q], t = d[q + 1] >> 4, lane = d[q + 1] & 7, code = d[q + 2];
+                int k = code, v = unbias(d[q + 3]);
+                if (t >= K_TRACKS || (at >> 4) > 3) continue;
+                if (code == LOCK_FILE_LEVEL) k = K_LOCK_LEVEL;
+                else if (code == LOCK_FILE_PAN) k = K_LOCK_PAN;
+                k_motion_set(a, t, at, lane, k, v);
+            }
+            a->motion_on = (uint8_t)(d[0] & ((1u << K_TRACKS) - 1u));
+        }
         else if (tag == TAG('P', 'L', 'A', 'Y') && len >= 1) {
             int t2, k, nt = d[0] < K_TRACKS ? d[0] : K_TRACKS;
             for (t2 = 0; t2 < nt && 1 + (t2 + 1) * 24 <= (int)len; t2++) {

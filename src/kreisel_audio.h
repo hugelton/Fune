@@ -81,7 +81,8 @@ typedef struct {
     /* the step data (KApp's, k_audio_sync): locks, drum hits' timing, strengths */
     KLock lk[K_LOCKS];
     KHitX hx[K_HITX];
-    uint8_t lk_n, hx_n;
+    KMotion mo[K_MOTIONS];
+    uint8_t lk_n, hx_n, mo_n, motion_on;
     uint16_t lk_steps[K_TRACKS][4];   /* each pattern's steps with a lock */
     uint16_t fx_steps[K_TRACKS][4];   /* with a hit off its time or struck again, and those early (a negative nudge) */
     uint16_t early_steps[K_TRACKS][4];
