@@ -33,7 +33,7 @@ newer format). The song being played is not changed: open the slot with LOAD on 
 
 `python3 tools/felucca_import.py PROJECT OUT.fune` writes a Fune song from a Felucca FUN10 project (Felucca 1.2 and later, 3840 bytes). A `felucca-backup` JSON writes one `.fune` file per project into the output folder: the music in hand, then project slots 1 to 4.
 
-The four tracks, their steps, ties, drum hits, tempo, swing and clock come across. Analog, Phase, Lofi, Trio, Wheel, Drum, Noise and FM6 map onto Fune's engines. A label both engines share keeps its value; the other sound values stay at Fune's defaults. An FM6 voice keeps its algorithm, feedback, and each operator's ratio, level and a plain attack and release. Sample, Grain, Slice, Voice and Phys tracks keep their notes on Retro. Older FUN projects are refused.
+The four tracks, their steps, ties, drum hits, tempo, swing and clock come across. Analog, Phase, Lofi, Trio, Wheel, Drum, Noise, Voice (Formant), and FM6 map onto Fune's engines. A label both engines share keeps its value; the other sound values stay at Fune's defaults. An FM6 voice keeps its algorithm, feedback, and each operator's ratio, level and a plain attack and release. Felucca Digital (retired in 1.0) loads as FM6, as Felucca itself does. Sample, Grain, Slice and Phys tracks keep their notes on Retro. Per-step level and pan locks, and motion on those and on shared sound labels, become Fune LOCK and MOTN. A Felucca song chain points at other project slots A–D, not at patterns inside one song: that chain is not converted; import each project on its own. Older FUN projects are refused.
 
 Open the `.fune` file on a computer, or send it to the FM-1 as any other song.
 

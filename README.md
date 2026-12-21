@@ -32,7 +32,7 @@ M-VAVE FM-1. It also runs on the other platforms in the table below.
 ## Coming from Felucca?
 
 - Fune is a separate project: a small music studio for multiple platforms, not a new version of the Felucca firmware.
-- A Felucca FUN10 project, or a Felucca backup, converts with `python3 tools/felucca_import.py` (see `docs/TRANSFER.md`). Presets and plugins do not carry over.
+- A Felucca FUN10 project, or a Felucca backup, converts with `python3 tools/felucca_import.py` (see `docs/TRANSFER.md`). Voice becomes Formant; locks and motion on level, pan and shared sound labels come across. Presets, plugins and Felucca's project-slot song chain do not.
 - **Before switching to Fune**, save a full backup of your Felucca work with the [Felucca web editor](https://hugelton.github.io/Felucca/webapp/editor/) (BACKUP > Save).
 - [Felucca 1.x](https://github.com/hugelton/Felucca) stays available as Legacy (bug fixes as needed), from the [Felucca web installer](https://hugelton.github.io/Felucca/).
 - **To return to Felucca**: put M-VAVE's official firmware back with their updater, then install Felucca 1.x with the [Felucca web installer](https://hugelton.github.io/Felucca/). Restore the backup from the Felucca web editor (BACKUP > Restore).

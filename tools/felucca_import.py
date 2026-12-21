@@ -18,28 +18,40 @@ import zlib
 from pathlib import Path
 
 # Fune engine uids and the built-in versions a song must not exceed.
+# Felucca indices: 0 ANALOG, 1 DIGITAL (retired → FM6), 2 PHASE, 3 LOFI, 4 SAMPLE,
+# 5 VOICE, 6 TRIO, 7 WHEEL, 8 GRAIN, 9 PHYS, 10 DRUM, 11 NOISE, 12 FM6, 13 SLICE.
 ENG = {
     0: (b"KANL", 2, 20),
-    1: (b"KFM6", 1, 8),    # DIGITAL was replaced by FM6; a stored DIGITAL track plays as FM6
+    1: (b"KFM6", 1, 8),    # DIGITAL was replaced by FM6 in Felucca 1.0; firmware loads it as FM6
     2: (b"KPHS", 2, 19),
     3: (b"KLOF", 2, 15),
+    5: (b"KFMT", 1, 12),   # VOICE → Formant
     6: (b"KTRI", 2, 19),
     7: (b"KOGN", 1, 18),
     10: (b"DRUM", 1, 14),
     11: (b"KLOF", 2, 15),  # NOISE folded into Lofi
     12: (b"KFM6", 1, 8),
 }
+ENG_NAME = {
+    0: "Analog", 1: "Digital", 2: "Phase", 3: "Lofi", 4: "Sample", 5: "Voice",
+    6: "Trio", 7: "Wheel", 8: "Grain", 9: "Phys", 10: "Drum", 11: "Noise",
+    12: "FM6", 13: "Slice",
+}
 # Felucca's eight engine values, by the labels Fune still uses. A label Fune does not have is left out.
 ELABEL = {
     0: ("WAVE", "DTN", "MIX", "NOIS", "CUT", "RES", "DRV", "KTR"),
     2: ("WAVE", "WAVE2", "DCW", "ENV", "DTN", "LINE", "SUB", "FOLD"),
     3: ("WAVE", "WAVE", "DUTY", "CRSH", "SWP", "VIB", "ARP", "TONE"),
+    5: ("VOWL", "VOWL2", "TALK", "SHIFT", "BUZZ", "BRTH", "Q", "RAND"),
     6: ("WAVE", "INT2", "INT3", "DTN", "MODE", "CUT", "RES", "PW"),
     7: ("REG", "SUB", "BODY", "TOP", "PERC", "CLICK", "DRV", "ROTR"),
     10: ("KIT", "TUNE", "TONE", "DECY", "SNAP", "ACC", "KICK", "DRV"),
 }
 # Labels whose Felucca name is not Fune's.
-ALIAS = {"WAVE": "WAVE1", "DCW": "DCW1", "DECY": "DCAY"}
+ALIAS = {
+    "WAVE": "WAVE1", "DCW": "DCW1", "DECY": "DCAY",
+    "VOWL2": "VOW2", "TALK": "MOVE", "SHIFT": "SHFT", "BUZZ": "TONE", "Q": "RES",
+}
 
 FUNE_EDIT = {
     b"KANL": [("PITCH", -24, 24), ("GLIDE", 0, 127), ("DTN", 0, 127), ("SYNC", 0, 1),
@@ -68,6 +80,9 @@ FUNE_EDIT = {
               ("LEVEL", 0, 127), ("VEL", 0, 127)],
     b"KFM6": [("PITCH", -24, 24), ("ALG", 1, 32), ("FB", 0, 7), ("OP", 1, 6),
               ("RATIO", 0, 16), ("LEVL", 0, 99), ("ATK", 0, 99), ("REL", 0, 99)],
+    b"KFMT": [("VOWL", 0, 127), ("SHFT", -12, 12), ("RES", 0, 127), ("BRTH", 0, 127),
+              ("TONE", 0, 127), ("VIB", 0, 127), ("VRAT", 0, 127), ("LEVEL", 0, 127),
+              ("VOW2", 0, 127), ("MOVE", 0, 127), ("VEL", 0, 127), ("FADE", 0, 127)],
     b"DRUM": [("PIECE", 0, 34), ("LVL", 0, 127), ("PAN", 0, 100), ("TUNE", 0, 127),
               ("TONE", 0, 127), ("DCAY", 0, 127), ("CLIK", 0, 100), ("ATK", 0, 100),
               ("PDEP", 0, 100), ("PTIM", 0, 100), ("KTUN", 0, 127), ("KDCY", 0, 127),
@@ -75,6 +90,12 @@ FUNE_EDIT = {
 }
 DRUM_PIECE = (0, 3, 21, 22, 15, 6, 6, 10)
 DRUM_TUNE = (64, 64, 64, 64, 64, 40, 90, 64)
+
+# Felucca host parameter indices used for motion (P_COUNT 114 layout; E0..E7 are always last 8).
+P_LEVEL, P_PAN = 0, 39
+MOTION_LOCK = 0x80
+LOCK_FILE_LEVEL, LOCK_FILE_PAN = 250, 251
+CHAIN_BYTES, MOTION_BYTES = 84, 388
 
 
 def param_id(label):
@@ -117,6 +138,9 @@ class Song:
         self.mute = 0
         self.name = ""
         self.tracks = []
+        self.locks = []       # (at, track, lane, code, value)
+        self.motion = []      # same shape; MOTN holds until the next event
+        self.motion_on = 0x0F
         self.warn = []
 
 
@@ -151,6 +175,15 @@ def read_project(buf):
         song.tracks.append(read_track(t, vals, engine, steps, patch, np, song))
         if vals[40] if len(vals) > 40 else 0:
             song.mute |= 1 << t
+    chain_off = 68 + 4 * stride
+    motion_off = chain_off + CHAIN_BYTES
+    if chain_off + CHAIN_BYTES <= 3312 and buf[chain_off]:
+        song.warn.append(
+            "song chain points at Felucca project slots A-D; import each project on its own "
+            "(this file's patterns stay)"
+        )
+    if motion_off + MOTION_BYTES <= 3312:
+        read_motion(song, buf[motion_off:motion_off + MOTION_BYTES], np)
     return song
 
 
@@ -161,11 +194,16 @@ def host(vals, i, default=0):
 def read_track(t, vals, engine, steps, patch, np, song):
     mapped = ENG.get(engine)
     if mapped is None:
-        song.warn.append("track %d: Felucca engine %d is not in Fune; the notes stay, the sound is Retro" % (t + 1, engine))
+        name = ENG_NAME.get(engine, "engine %d" % engine)
+        song.warn.append(
+            "track %d: Felucca %s is not in Fune; the notes stay, the sound is Retro" % (t + 1, name)
+        )
         mapped = ENG[0]
         engine_for_labels = 0
     else:
         engine_for_labels = engine if engine in ELABEL or engine in (1, 11, 12) else 0
+        if engine == 1:
+            song.warn.append("track %d: Felucca Digital loads as FM6 (as Felucca 1.0 does)" % (t + 1))
     uid, ver, nparam = mapped
     labels = {name: (lo, hi) for name, lo, hi in FUNE_EDIT[uid]}
     ev = vals[-8:]
@@ -198,7 +236,9 @@ def read_track(t, vals, engine, steps, patch, np, song):
                         clamp(lvl * 100 // 127, 0, 127), 0, 50, 50, 0, 50])
     return {
         "uid": uid, "ver": ver, "nparam": nparam, "params": params, "notes": notes,
-        "lanes": lanes, "kit": kit, "chance": chance, "vals": vals, "fm6": fm6_ops(patch) if uid == b"KFM6" else None,
+        "lanes": lanes, "kit": kit, "chance": chance, "vals": vals, "np": np,
+        "felucca_engine": engine,
+        "fm6": fm6_ops(patch) if uid == b"KFM6" else None,
         "level": clamp(host(vals, 0, 127) * 88 // 127, 0, 100), "pan": clamp(host(vals, 39, 64) * 100 // 127, 0, 100),
     }
 
@@ -296,6 +336,56 @@ def chance_of(ch):
     return 0
 
 
+def read_motion(song, blob, np):
+    count = blob[0]
+    song.motion_on = blob[1] & 0x0F
+    if count > 128:
+        song.warn.append("motion count %d is outside 0..128; motion skipped" % count)
+        return
+    e0 = np - 8
+    for i in range(count):
+        place, param, value = blob[4 + i * 3], blob[5 + i * 3], struct.unpack_from("<b", blob, 6 + i * 3)[0]
+        track, step = place >> 6, place & 63
+        if track >= 4:
+            continue
+        is_lock = bool(param & MOTION_LOCK)
+        pid = param & 0x7F
+        mapped = map_motion_param(song.tracks[track], pid, e0, value)
+        if mapped is None:
+            continue
+        code, val = mapped
+        entry = (step, track, 0, code, val)
+        if is_lock:
+            song.locks.append(entry)
+        else:
+            song.motion.append(entry)
+
+
+def map_motion_param(tr, pid, e0, value):
+    if pid == P_LEVEL:
+        return LOCK_FILE_LEVEL, clamp(max(value, 0) * 88 // 127, 0, 100)
+    if pid == P_PAN:
+        return LOCK_FILE_PAN, clamp(max(value, 0) * 100 // 127, 0, 100)
+    if e0 <= pid < e0 + 8:
+        e_i = pid - e0
+        uid = tr["uid"]
+        if uid in (b"KFM6", b"DRUM"):
+            return None
+        fel_engine = tr["felucca_engine"]
+        src = ELABEL.get(fel_engine if fel_engine in ELABEL else 0, ())
+        if e_i >= len(src):
+            return None
+        lab = src[e_i]
+        labels = FUNE_EDIT[uid]
+        dest = lab if any(n == lab for n, _, _ in labels) else ALIAS.get(lab)
+        if not dest:
+            return None
+        for idx, (name, lo, hi) in enumerate(labels):
+            if name == dest:
+                return idx, clamp(value, lo, hi)
+    return None
+
+
 def w8(out, v):
     out.append(v & 255)
 
@@ -329,9 +419,6 @@ def write_song(song):
         chunk(body, b"NAME", song.name.encode("ascii"))
     play = bytearray([4])
     play_any = False
-    locks = bytearray()
-    motion = bytearray()
-    motion_on = 0x0F
     for t, tr in enumerate(song.tracks):
         trak = bytearray()
         w8(trak, t)
@@ -388,10 +475,18 @@ def write_song(song):
             chunk(body, b"COND", cond)
         play.extend(play_track(tr))
         play_any = True
-    if locks:
+    if song.locks:
+        locks = bytearray()
+        for at, track, lane, code, value in song.locks[:64]:
+            w8(locks, at); w8(locks, (track << 4) | (lane & 7)); w8(locks, code); w8(locks, bias(value))
         chunk(body, b"LOCK", locks)
     if play_any:
         chunk(body, b"PLAY", play)
+    if song.motion or song.motion_on != 0x0F:
+        mot = bytearray([song.motion_on & 0x0F])
+        for at, track, lane, code, value in song.motion[:64]:
+            w8(mot, at); w8(mot, (track << 4) | (lane & 7)); w8(mot, code); w8(mot, bias(value))
+        chunk(body, b"MOTN", mot)
     out = bytearray(b"KRSG")
     w16(out, 2)
     w16(out, len(body))
@@ -410,6 +505,7 @@ def default_of(uid, name):
         b"KLOF": {"DUTY": 2, "RATE": 2, "NLVL": 80, "COLOR": 80, "TONE": 127, "STEP": 1, "LEVEL": 127, "VEL": 64},
         b"KOGN": {"ROTR": 1, "PERC": 2, "16'": 8, "5.3'": 8, "8'": 8, "CLICK": 10, "LEVEL": 127},
         b"KFM6": {"ALG": 5, "OP": 1, "RATIO": 1, "LEVL": 90, "ATK": 80, "REL": 40},
+        b"KFMT": {"RES": 64, "BRTH": 12, "TONE": 80, "VIB": 24, "VRAT": 64, "LEVEL": 110, "VOW2": 64, "VEL": 64, "FADE": 13},
         b"DRUM": {"LVL": 100, "PAN": 50, "TUNE": 64, "TONE": 64, "DCAY": 64, "PDEP": 50, "PTIM": 50, "KTUN": 64, "KDCY": 64},
     }
     return d.get(uid, {}).get(name, 0)
