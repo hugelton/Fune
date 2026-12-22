@@ -33,7 +33,11 @@ newer format). The song being played is not changed: open the slot with LOAD on 
 
 `python3 tools/felucca_import.py PROJECT OUT.fune` writes a Fune song from a Felucca FUN10 project (Felucca 1.2 and later, 3840 bytes). A `felucca-backup` JSON writes one `.fune` file per project into the output folder: the music in hand, then project slots 1 to 4.
 
-The four tracks, their steps, ties, drum hits, tempo, swing and clock come across. Analog, Phase, Lofi, Trio, Wheel, Drum, Noise and FM6 map onto Fune's engines. A label both engines share keeps its value; the other sound values stay at Fune's defaults. An FM6 voice keeps its algorithm, feedback, and each operator's ratio, level and a plain attack and release. Sample, Grain, Slice, Voice and Phys tracks keep their notes on Retro. Older FUN projects are refused.
+**What comes across**: tempo, swing, clock, name; each track's notes, chords, ties, accents, ratchets, chances and conditions, drum hits and their accents; level, pan, the reverb and delay sends, ADSR, envelope amounts, LFO, arp, scale, matrix, voice and chord settings; per-step locks and motion on level, pan and the sound values Fune can automate. A track longer than 16 steps, or with its own length or a 1/8 or 1/4 step, is unrolled into patterns A to D with a chain: press PLAY on SONG to hear them in turn.
+
+**Sounds** are Fune's engines set from Felucca's values, so they are close, not the same. Analog, Phase, Lofi, Trio, Wheel, Drum, Noise, Voice (Formant) and FM6 map onto Fune's engines (Noise onto Lofi's noise; a Wheel registration onto drawbars). An FM6 voice keeps its algorithm, feedback, and each operator's ratio, level and a plain attack and release. Sample, Grain, Slice and Phys tracks keep their notes on Retro.
+
+**Not carried** (the importer says which): slides, steps of chance 0 (left out), DIST, CHORUS, the insert, the slicer, LFO SYNC, drum kits other than the standard one, the delay's and reverb's own settings, motion on values Fune cannot automate, more than 64 notes a track or 64 locks or motion points a song. A Felucca song chain points at other project slots A to D, not at patterns inside one song: import each project on its own. Projects older than FUN10 are refused (in a backup, that slot is skipped).
 
 Open the `.fune` file on a computer, or send it to the FM-1 as any other song.
 
