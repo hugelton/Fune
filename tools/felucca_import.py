@@ -5,13 +5,14 @@
 
 The layout is the one published in Felucca's editor protocol (projects FUN10, song
 sections, FM6 packed voices, the backup JSON). This writes Fune's own KRSG file.
-Engines Fune does not have stay silent notes are kept where the engine maps.
+The notes of an engine Fune does not have are kept (on Retro). Whatever Fune cannot hold or play is said on stderr.
 
   felucca_import.py IN OUT.fune
   felucca_import.py BACKUP.json OUTDIR
 """
 import base64
 import json
+import math
 import struct
 import sys
 import zlib
@@ -37,22 +38,6 @@ ENG_NAME = {
     6: "Trio", 7: "Wheel", 8: "Grain", 9: "Phys", 10: "Drum", 11: "Noise",
     12: "FM6", 13: "Slice",
 }
-# Felucca's eight engine values, by the labels Fune still uses. A label Fune does not have is left out.
-ELABEL = {
-    0: ("WAVE", "DTN", "MIX", "NOIS", "CUT", "RES", "DRV", "KTR"),
-    2: ("WAVE", "WAVE2", "DCW", "ENV", "DTN", "LINE", "SUB", "FOLD"),
-    3: ("WAVE", "WAVE", "DUTY", "CRSH", "SWP", "VIB", "ARP", "TONE"),
-    5: ("VOWL", "VOWL2", "TALK", "SHIFT", "BUZZ", "BRTH", "Q", "RAND"),
-    6: ("WAVE", "INT2", "INT3", "DTN", "MODE", "CUT", "RES", "PW"),
-    7: ("REG", "SUB", "BODY", "TOP", "PERC", "CLICK", "DRV", "ROTR"),
-    10: ("KIT", "TUNE", "TONE", "DECY", "SNAP", "ACC", "KICK", "DRV"),
-}
-# Labels whose Felucca name is not Fune's.
-ALIAS = {
-    "WAVE": "WAVE1", "DCW": "DCW1", "DECY": "DCAY",
-    "VOWL2": "VOW2", "TALK": "MOVE", "SHIFT": "SHFT", "BUZZ": "TONE", "Q": "RES",
-}
-
 FUNE_EDIT = {
     b"KANL": [("PITCH", -24, 24), ("GLIDE", 0, 127), ("DTN", 0, 127), ("SYNC", 0, 1),
               ("WAVE1", 0, 6), ("LVL1", 0, 127), ("WAVE2", 0, 6), ("LVL2", 0, 127),
@@ -96,6 +81,15 @@ P_LEVEL, P_PAN = 0, 39
 MOTION_LOCK = 0x80
 LOCK_FILE_LEVEL, LOCK_FILE_PAN = 250, 251
 CHAIN_BYTES, MOTION_BYTES = 84, 388
+POINTS_MAX = 64   # Fune keeps this many of each kind of automation point (K_MOTIONS; the locks as many, for the FM-1 slot)
+NOTES_MAX = 64    # a synth track's notes, its four patterns together (K_ROLL_NOTES)
+MAGIC = b"ANUF"   # PROJ_MAGIC 0x46554E41 ("FUNA"), as the FM-1 stores it: little-endian
+# Felucca's host parameter indices (firmware/src/core.h); the engine's eight are the last
+P_REV, P_DLY, P_DIST, P_CHOR, P_SLEN, P_SDIV = 36, 35, 33, 34, 29, 30
+P_MUTE, P_SLCR, P_LSYNC, P_SQNT, P_ITYPE, P_FTYPE = 40, 45, 91, 94, 96, 101
+ST_NOTE, ST_TIE, ST_REST = 0, 1, 2
+SDIV_STEPS = {0: 4, 1: 2, 2: 1, 6: 8, 7: 16}   # DIV (1/4 1/8 1/16 .. 1/2 1/1) as 1/16 steps; others do not fit
+TRACK_COLOURS = (7, 1, 4, 6)                   # as a new Fune song (k_init)
 
 
 def param_id(label):
@@ -142,11 +136,14 @@ class Song:
         self.motion = []      # same shape; MOTN holds until the next event
         self.motion_on = 0x0F
         self.warn = []
+        self.total = 16       # 1/16 steps of the whole song
+        self.loop = []        # each track's LEN
+        self.factor = []      # 1/16 steps in one of its steps
 
 
 def read_project(buf):
-    if len(buf) < 8 or buf[:4] != b"FUNA":
-        magic = buf[:4].decode("latin1", "replace") if len(buf) >= 4 else "?"
+    if len(buf) < 8 or buf[:4] != MAGIC:
+        magic = buf[3::-1].decode("latin1", "replace") if len(buf) >= 4 else "?"
         raise ValueError("not a FUN10 project (%s); Felucca 1.2 and later save FUN10" % magic)
     size = struct.unpack_from("<I", buf, 4)[0]
     if size != len(buf) or len(buf) != 3840:
@@ -164,19 +161,26 @@ def read_project(buf):
     raw_name = buf[3824:3836].split(b"\0", 1)[0]
     song.name = "".join(chr(c) for c in raw_name if chr(c) in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -.")[:10]
     stride = np + 2 + 576
+    raw = []
     for t in range(4):
         base = 68 + t * stride
         if base + stride > 3312:
             raise ValueError("track data runs into the FM6 patches")
         vals = [b - 64 for b in buf[base:base + np]]
         engine = buf[base + np]
-        steps = buf[base + np + 2:base + np + 2 + 576]
-        patch = buf[3312 + t * 128:3312 + (t + 1) * 128]
-        song.tracks.append(read_track(t, vals, engine, steps, patch, np, song))
-        if vals[40] if len(vals) > 40 else 0:
+        blob = buf[base + np + 2:base + np + 2 + 576]
+        steps = [unpack_step(blob[s * 9:(s + 1) * 9]) for s in range(64)]
+        raw.append((vals, engine, steps, buf[3312 + t * 128:3312 + (t + 1) * 128]))
+        if host(vals, P_MUTE):
             song.mute |= 1 << t
     chain_off = 68 + 4 * stride
     motion_off = chain_off + CHAIN_BYTES
+    moved = set()   # tracks with a lock or a motion point: their length counts too
+    if motion_off + MOTION_BYTES <= 3312 and buf[motion_off] <= 128:
+        moved = {buf[motion_off + 4 + i * 3] >> 6 for i in range(buf[motion_off])}
+    lay_out(song, raw, moved)
+    for t, (vals, engine, steps, patch) in enumerate(raw):
+        song.tracks.append(read_track(t, vals, engine, steps, patch, np, song))
     if chain_off + CHAIN_BYTES <= 3312 and buf[chain_off]:
         song.warn.append(
             "song chain points at Felucca project slots A-D; import each project on its own "
@@ -191,43 +195,215 @@ def host(vals, i, default=0):
     return vals[i] if i < len(vals) - 8 else default
 
 
+def unpack_step(b):
+    """A step's 9 bytes (project.c proj_pack)."""
+    nudge = sum((b[j] >> 7) << j for j in range(4))
+    return {
+        "note": [b[j] & 127 for j in range(4)],
+        "nudge": nudge - 16 if nudge & 8 else nudge,
+        "n": min(b[4] & 7, 4),
+        "time": (b[4] >> 3) & 3,
+        "accent": bool(b[4] & 0x20),
+        "slide": bool(b[4] & 0x40),
+        "vel": b[5] & 127,
+        "ratch": 1 + (b[5] >> 7) + 2 * (b[8] >> 7),
+        "hit": b[6],
+        "acc": b[7],
+        "prob": b[8] & 127,
+    }
+
+
+def sounds(st):
+    return st["time"] == ST_NOTE and (st["n"] or st["hit"])
+
+
+def lay_out(song, raw, moved):
+    """Felucca's tracks loop their own LEN (1..64) at their own DIV; Fune's patterns are 16 steps of 1/16, one to four
+    of them in the chain. Say how long the song is (song.total) and each track's loop (song.loop) and stretch (song.factor)."""
+    for t, (vals, engine, steps, patch) in enumerate(raw):
+        div = host(vals, P_SDIV, 2)
+        factor = SDIV_STEPS.get(div)
+        length = clamp(host(vals, P_SLEN, 16), 1, 64)
+        if factor is None:
+            song.warn.append("track %d: its step length is not one Fune has; it plays in 1/16" % (t + 1))
+            factor = 1
+        if length * factor > 64:
+            song.warn.append("track %d: %d steps do not fit 64 at 1/16; it is cut" % (t + 1, length * factor))
+        song.loop.append(length)
+        song.factor.append(factor)
+    used = [min(n * f, 64) for t, (n, f, r) in enumerate(zip(song.loop, song.factor, raw))
+            if t in moved or any(sounds(s) for s in r[2][:n])]
+    total = 16
+    for n in used:
+        total = total * n // math.gcd(total, n)
+    if total > 64:
+        total = (max(used) + 15) // 16 * 16
+        for t in range(4):
+            if total % min(song.loop[t] * song.factor[t], 64):
+                song.warn.append("track %d: its loop does not divide %d steps; it restarts with the others" % (t + 1, total))
+    song.total = total
+    if total > 16:
+        song.warn.append("%d steps: patterns A to %s in the chain; press PLAY on SONG to hear them in turn"
+                         % (total, "ABCD"[total // 16 - 1]))
+
+
+def cells(steps, loop, factor, total, drum):
+    """The track unrolled over `total` 1/16 steps: each entry is (step or None, what it does: ST_*)."""
+    span = min(loop * factor, 64)
+    out = []
+    for at in range(total):
+        i = at % span
+        st = steps[i // factor]
+        if i % factor == 0:
+            out.append((st, st["time"]))
+        else:   # the rest of a longer step: the note holds on
+            out.append((None, ST_REST if drum or st["time"] == ST_REST else ST_TIE))
+    return out
+
+
+def chance_of(prob):
+    """Felucca's chance byte -> Fune's K_COND_* (always, 75, 50, 25, 1:2 2:2 1:4 2:4 3:4 4:4, Fill 12, not 13); None: never."""
+    if prob == 101:
+        return None
+    if 102 <= prob <= 112:   # 1:2 2:2 1:3 2:3 3:3 1:4 2:4 3:4 4:4 FILL !FILL
+        return {1: 4, 2: 5, 6: 6, 7: 7, 8: 8, 9: 9, 10: 12, 11: 13}.get(prob - 101, 0)
+    if prob == 0 or prob >= 88:
+        return 0
+    if prob >= 63:
+        return 1
+    if prob >= 38:
+        return 2
+    return 3
+
+
+def engine_sound(engine, ev, ftype=0):
+    """Felucca's eight engine values -> (Fune's values by label, what is lost). Felucca-Engines' and src/eng_*.c's tables."""
+    out, lost = {}, []
+    if engine == 0:   # WAVE DTN MIX NOIS CUT RES DRV KTR
+        wave, dtn, mix = ev[0], ev[1], ev[2]
+        out = {"DTN": dtn, "NOIS": ev[3], "CUT": ev[4], "RES": ev[5], "DRV": ev[6], "KTR": ev[7], "TYPE": ftype}
+        if wave == 6:   # SUB: a saw, a square an octave below (MIX its level)
+            out.update({"WAVE1": 0, "LVL1": 127, "LVL2": 0, "SUB": mix, "SUBP": 1})
+        else:
+            w = wave if 0 <= wave <= 3 else 1 if wave == 4 else 0
+            out.update({"WAVE1": w, "WAVE2": w, "LVL1": 127 - mix, "LVL2": mix, "SYNC": 1 if wave == 5 else 0})
+            if wave == 4:
+                lost.append("PWM is a square")
+    elif engine == 2:   # WAVE WAVE2 DCW ENV DTN LINE SUB FOLD
+        w2 = ev[1] - 1 if ev[1] > 0 else ev[0]
+        out = {"WAVE1": ev[0], "WAVE2": w2, "DCW1": ev[2], "DCW2": ev[2], "DTN": ev[4], "LINE": ev[5], "SUB": ev[6], "FOLD": ev[7]}
+        if ev[1] > 0:
+            lost.append("the alternating wave is the second line's")
+    elif engine == 3:   # CHIP WAVE DUTY CRSH SWP VIB ARP TONE
+        chip, wave = ev[0], ev[1]
+        out = {"DUTY": ev[2] * 4 // 128, "SRATE": ev[3], "CRSH": {0: 6, 1: 6, 2: 4, 3: 7, 4: 6}.get(chip, 0),
+               "STEP": 1 if chip == 4 else 0, "SWP": -(ev[4] // 2), "VIB": ev[5] * 15 // 127, "ARP": ev[6], "TONE": ev[7]}
+        out["WAVE"] = 3 if wave == 3 else wave if wave < 3 else 0
+        if wave == 3:
+            out.update({"NOISE": 1, "NLVL": 127})
+        if wave == 4:
+            lost.append("the wave RAM is a pulse")
+    elif engine == 5:   # VOWL VOWL2 TALK SHIFT BUZZ BRTH Q RAND
+        out = {"VOWL": ev[0], "VOW2": ev[1], "MOVE": ev[2], "SHFT": ev[3], "TONE": ev[4], "BRTH": ev[5], "RES": ev[6]}
+    elif engine == 6:   # WAVE INT2 INT3 DTN MODE CUT RES PW
+        out = {"INT2": ev[1], "INT3": ev[2], "DTN": ev[3], "MODE": ev[4], "CUT": ev[5], "RES": ev[6], "PW": ev[7]}
+        out.update(trio_waves(ev[0]))
+    elif engine == 7:   # REG SUB BODY TOP PERC CLICK DRV ROTR
+        reg = [int(c) for c in WHEEL_REG[clamp(ev[0], 0, 15)]]
+        for i, name in enumerate(("16'", "5.3'", "8'", "4'", "2.7'", "2'", "1.6'", "1.3'", "1'")):
+            out[name] = clamp(reg[i] + ev[1 if i < 2 else 2 if i < 4 else 3], 0, 8)
+        perc, soft, slow = ((0, 0, 0), (1, 0, 0), (2, 0, 0), (1, 1, 0), (2, 1, 0), (1, 0, 1), (2, 0, 1))[clamp(ev[4], 0, 6)]
+        out.update({"PERC": perc, "PVOL": soft, "PDCY": slow, "CLICK": ev[5], "DRV": ev[6], "ROTR": ev[7]})
+    elif engine == 11:   # MODE COLR ...: the noise alone, on Lofi
+        out = {"WAVE": 3, "NOISE": (1, 4, 2, 3)[clamp(ev[0], 0, 3)], "NLVL": 127, "COLOR": ev[1], "STEP": 0}
+    return out, lost
+
+
+WHEEL_REG = ("008000000", "008400000", "800800000", "838000000", "888000000", "888800000", "888600006", "888000888",
+             "800000888", "008080800", "008765432", "006876540", "004432000", "008888000", "858000000", "888888888")
+# TRIO's 16 wave sets: the three waves (None: off) as Fune's W1..W3 (TRI SAW PLS NOI S&T P&S), then MOD (OFF RING SYNC BOTH)
+_T, _S, _P, _N, _ST, _PS = 0, 1, 2, 3, 4, 5
+TRIO_SETS = (((_S, _S, _S), 0), ((_P, _P, _P), 0), ((_P, _P, _T), 0), ((_S, _S, _T), 0), ((_T, _T, _T), 0),
+             ((_ST, _ST, _T), 0), ((_PS, _PS, _T), 0), ((_P, None, _N), 0), ((_N, None, None), 0), ((_S, _S, None), 2),
+             ((_P, _P, None), 2), ((_S, _S, _T), 2), ((_T, None, None), 1), ((_T, None, _T), 1), ((_T, _S, None), 3),
+             ((_T, _P, None), 3))
+
+
+def trio_waves(wave):
+    waves, mod = TRIO_SETS[clamp(wave, 0, 15)]
+    out = {"MOD": mod}
+    for i, w in enumerate(waves):
+        out["W%d" % (i + 1)] = w if w is not None else 0
+        out["LVL%d" % (i + 1)] = 100 if w is not None else 0
+    return out
+
+
+def fit(uid, chosen):
+    labels = {name: (lo, hi) for name, lo, hi in FUNE_EDIT[uid]}
+    return {k: clamp(v, *labels[k]) for k, v in chosen.items() if k in labels}
+
+
 def read_track(t, vals, engine, steps, patch, np, song):
+    def warn(text):
+        song.warn.append("track %d: %s" % (t + 1, text))
     mapped = ENG.get(engine)
     if mapped is None:
-        name = ENG_NAME.get(engine, "engine %d" % engine)
-        song.warn.append(
-            "track %d: Felucca %s is not in Fune; the notes stay, the sound is Retro" % (t + 1, name)
-        )
+        warn("Felucca %s is not in Fune; the notes stay, the sound is Retro" % ENG_NAME.get(engine, "engine %d" % engine))
         mapped = ENG[0]
-        engine_for_labels = 0
-    else:
-        engine_for_labels = engine if engine in ELABEL or engine in (1, 11, 12) else 0
-        if engine == 1:
-            song.warn.append("track %d: Felucca Digital loads as FM6 (as Felucca 1.0 does)" % (t + 1))
     uid, ver, nparam = mapped
-    labels = {name: (lo, hi) for name, lo, hi in FUNE_EDIT[uid]}
     ev = vals[-8:]
-    params = []
+    if engine == 1:
+        warn("Felucca Digital loads as FM6 (as Felucca 1.0 does)")
     if uid == b"KFM6":
         params = fm6_sound(patch, ev)
     elif uid == b"DRUM":
-        params = [0] * nparam
+        params = {}
+        if ev[0]:
+            warn("the drum kit %d is the standard kit" % ev[0])
     else:
-        params = None
-        src = ELABEL.get(engine_for_labels, ())
-        chosen = {}
-        for i, lab in enumerate(src):
-            dest = lab if lab in labels else ALIAS.get(lab)
-            if dest and dest in labels and i < len(ev):
-                lo, hi = labels[dest]
-                chosen[dest] = clamp(ev[i], lo, hi)
-        if engine == 0 and np > 101:
-            chosen["TYPE"] = clamp(host(vals, 101), 0, 2)
-        # Fill in Fune's table order from the engine defaults by leaving unspecified values out: the loader uses defaults, then these ids.
-        params = chosen
-    notes, lanes, chance, locks_note = decode_steps(steps, uid == b"DRUM")
+        chosen, lost = engine_sound(engine, ev, host(vals, P_FTYPE))
+        for text in lost:
+            warn(text)
+        params = fit(uid, chosen)
+    gone = [name for name, i in (("DIST", P_DIST), ("CHORUS", P_CHOR), ("INSERT", P_ITYPE), ("SLICER", P_SLCR),
+                                 ("LFO SYNC", P_LSYNC)) if host(vals, i)]
+    if gone:
+        warn("not carried: %s" % ", ".join(gone))
+
+    drum = uid == b"DRUM"
+    loop, factor = song.loop[t], song.factor[t]
+    line = cells(steps, loop, factor, song.total, drum)
+    played = steps[:min(loop, 64)]
+    if any(sounds(s) and s["slide"] for s in played):
+        warn("slides are not carried")
+    if any(sounds(s) and s["prob"] == 101 for s in played):
+        warn("steps with chance 0 are left out")
+    if drum and any(s["time"] == ST_NOTE and s["n"] for s in played):
+        warn("notes on the drum track are not carried (its hits are)")
+    if not drum and any(s["time"] == ST_NOTE and s["hit"] for s in played):
+        warn("drum hits on a synth track are not carried")
+
+    lanes = [[0] * 8 for _ in range(4)]
+    strong = [[0] * 8 for _ in range(4)]
+    chance = [0, 0, 0, 0]
+    for at, (st, time) in enumerate(line):
+        if st is None or time != ST_NOTE:
+            continue
+        pat, step = at >> 4, at & 15
+        cond = chance_of(st["prob"])
+        if cond is None:
+            continue
+        if cond and sounds(st):
+            chance[pat] |= cond << (step * 4)
+        if drum:
+            for lane in range(8):
+                if st["hit"] >> lane & 1:
+                    lanes[pat][lane] |= 1 << step
+                    if st["accent"] or st["acc"] >> lane & 1:
+                        strong[pat][lane] |= 1 << step
+    notes = [] if drum else rebuild_notes(line, host(vals, P_SQNT, 1) == 0, warn)
     kit = None
-    if uid == b"DRUM":
+    if drum:
         kit = []
         for lane in range(8):
             lvl = host(vals, 83 + lane, 127)
@@ -236,11 +412,16 @@ def read_track(t, vals, engine, steps, patch, np, song):
                         clamp(lvl * 100 // 127, 0, 127), 0, 50, 50, 0, 50])
     return {
         "uid": uid, "ver": ver, "nparam": nparam, "params": params, "notes": notes,
-        "lanes": lanes, "kit": kit, "chance": chance, "vals": vals, "np": np,
+        "lanes": lanes, "strong": strong, "kit": kit, "chance": chance, "vals": vals, "np": np,
         "felucca_engine": engine,
         "fm6": fm6_ops(patch) if uid == b"KFM6" else None,
-        "level": clamp(host(vals, 0, 127) * 88 // 127, 0, 100), "pan": clamp(host(vals, 39, 64) * 100 // 127, 0, 100),
+        "level": clamp(host(vals, 0, 127) * 88 // 127, 0, 100), "pan": pan_of(host(vals, 39, 0)),
     }
+
+
+def pan_of(v):
+    """Felucca's PAN (-64..63, 0 the centre) -> Fune's (0..100, 50 the centre)."""
+    return clamp(50 + (v * 100 + 63) // 127 if v else 50, 0, 100)
 
 
 def fm6_ops(patch):
@@ -259,81 +440,40 @@ def fm6_ops(patch):
 
 
 def fm6_sound(patch, ev):
-    alg = (patch[110] & 31) + 1
-    fb = patch[111] & 7
+    alg = ev[0] if 1 <= ev[0] <= 32 else (patch[110] & 31) + 1   # (0: the patch's own)
+    fb = clamp((patch[111] & 7) + ev[1], 0, 7)                   # (FB is an offset on the patch's)
     return {"ALG": alg, "FB": fb, "OP": 1, "PITCH": 0}
 
 
-def decode_steps(steps, drum):
-    lanes = [[0] * 8 for _ in range(4)]
-    chance = [0, 0, 0, 0]
-    for s in range(64):
-        st = steps[s * 9:(s + 1) * 9]
-        pat, step = s >> 4, s & 15
-        time = (st[0] >> 3) & 3
-        cond = chance_of(st[8] & 127)
-        if cond:
-            chance[pat] |= cond << (step * 4)
-        if drum and time == 0:
-            for lane in range(8):
-                if st[6] >> lane & 1:
-                    lanes[pat][lane] |= 1 << step
-    notes = rebuild_notes(steps, drum)
-    return notes, lanes, chance, None
-
-
-def rebuild_notes(steps, drum):
-    if drum:
-        return []
-    notes = []
-    for pat in range(4):
-        open_notes = []  # [start, pitch, vel, nudge, ratch]
+def rebuild_notes(line, nudged, warn):
+    """Steps and ties -> notes: [at, length, note, velocity, nudge in 1/12 step, hits]. Nudges play in Felucca only
+    with QNTZ off (`nudged`)."""
+    notes, cut = [], False
+    for pat in range(len(line) // 16):
+        open_notes = []   # [start, pitch, vel, nudge, ratch]
         for step in range(16):
-            st = steps[(pat * 16 + step) * 9:(pat * 16 + step + 1) * 9]
-            time = (st[0] >> 3) & 3
-            n = st[0] & 7
-            nudge = 0
-            for j in range(4):
-                if st[1 + j] & 0x80:
-                    nudge |= 1 << j
-            if nudge & 8:
-                nudge -= 16
-            vel = st[5] & 127
-            ratch = 1 + ((st[5] >> 7) & 1) + (((st[8] >> 7) & 1) << 1)
-            fxn = clamp(int(round(nudge * 12 / 16.0)), -5, 6)
-            if time == 1:
+            st, time = line[pat * 16 + step]
+            if time == ST_TIE:
+                if step == 0 and pat:
+                    cut = True
                 continue
             for item in open_notes:
                 notes.append([pat << 4 | item[0], step - item[0], item[1], item[2], item[3], item[4]])
             open_notes = []
-            if time == 2:
+            if time != ST_NOTE or st is None or chance_of(st["prob"]) is None:
                 continue
-            for j in range(min(n, 4)):
-                pitch = st[1 + j] & 127
-                if pitch:
-                    open_notes.append([step, pitch, vel if vel else 96, fxn, ratch])
+            nudge = clamp(int(round(st["nudge"] * 12 / 16.0)), -5, 6) if nudged else 0
+            vel = 127 if st["accent"] else st["vel"] or 96
+            for j in range(st["n"]):
+                if st["note"][j]:
+                    open_notes.append([step, st["note"][j], vel, nudge, st["ratch"]])
         for item in open_notes:
             notes.append([pat << 4 | item[0], 16 - item[0], item[1], item[2], item[3], item[4]])
-    return notes[:64]
-
-
-def chance_of(ch):
-    if ch >= 102 and ch <= 112:
-        # Felucca condition 1..11 -> Fune K_COND 1:2 .. !FILL, which start at 4
-        fel = ch - 101
-        table = {1: 4, 2: 5, 3: 0, 4: 0, 5: 0, 6: 6, 7: 7, 8: 8, 9: 9, 10: 12, 11: 13}
-        return table.get(fel, 0)
-    if ch == 0 or ch == 100:
-        return 0
-    if ch == 101:
-        return 0
-    if ch >= 63:
-        return 1
-    if ch >= 38:
-        return 2
-    if ch >= 1:
-        return 3
-    return 0
+    if cut:
+        warn("a note tied over 16 steps ends at the pattern's end")
+    if len(notes) > NOTES_MAX:
+        warn("%d notes; the first %d kept" % (len(notes), NOTES_MAX))
+    return notes[:NOTES_MAX]
 
 
 def read_motion(song, blob, np):
@@ -343,47 +483,57 @@ def read_motion(song, blob, np):
         song.warn.append("motion count %d is outside 0..128; motion skipped" % count)
         return
     e0 = np - 8
+    lost = 0
     for i in range(count):
         place, param, value = blob[4 + i * 3], blob[5 + i * 3], struct.unpack_from("<b", blob, 6 + i * 3)[0]
         track, step = place >> 6, place & 63
-        if track >= 4:
+        if track >= 4 or step >= song.loop[track]:   # (past the track's LEN: never played)
             continue
         is_lock = bool(param & MOTION_LOCK)
-        pid = param & 0x7F
-        mapped = map_motion_param(song.tracks[track], pid, e0, value)
-        if mapped is None:
+        mapped = map_motion_param(song.tracks[track], param & 0x7F, e0, value)
+        if not mapped:
+            lost += 1
             continue
-        code, val = mapped
-        entry = (step, track, 0, code, val)
-        if is_lock:
-            song.locks.append(entry)
-        else:
-            song.motion.append(entry)
+        factor = song.factor[track]
+        span = min(song.loop[track] * factor, 64)
+        for at in range(step * factor, song.total, span):
+            for code, val in mapped:
+                (song.locks if is_lock else song.motion).append((at, track, 0, code, val))
+    if lost:
+        song.warn.append("%d locks and motion points are on values Fune cannot automate; left out" % lost)
+
+
+# the engine values a motion point can follow: Felucca's value (its place in the eight) -> Fune's labels
+E_LABELS = {
+    0: {1: ("DTN",), 2: ("LVL1", "LVL2"), 3: ("NOIS",), 4: ("CUT",), 5: ("RES",), 6: ("DRV",), 7: ("KTR",)},
+    2: {0: ("WAVE1",), 2: ("DCW1", "DCW2"), 4: ("DTN",), 6: ("SUB",), 7: ("FOLD",)},
+    3: {2: ("DUTY",), 3: ("SRATE",), 4: ("SWP",), 5: ("VIB",), 6: ("ARP",), 7: ("TONE",)},
+    5: {0: ("VOWL",), 1: ("VOW2",), 2: ("MOVE",), 3: ("SHFT",), 4: ("TONE",), 5: ("BRTH",), 6: ("RES",)},
+    6: {1: ("INT2",), 2: ("INT3",), 3: ("DTN",), 4: ("MODE",), 5: ("CUT",), 6: ("RES",), 7: ("PW",)},
+    7: {5: ("CLICK",), 6: ("DRV",), 7: ("ROTR",)},
+    11: {1: ("COLOR",)},
+}
 
 
 def map_motion_param(tr, pid, e0, value):
+    """-> [(value code in the file, value)], empty when Fune has nothing to move."""
     if pid == P_LEVEL:
-        return LOCK_FILE_LEVEL, clamp(max(value, 0) * 88 // 127, 0, 100)
+        return [(LOCK_FILE_LEVEL, clamp(max(value, 0) * 88 // 127, 0, 100))]
     if pid == P_PAN:
-        return LOCK_FILE_PAN, clamp(max(value, 0) * 100 // 127, 0, 100)
-    if e0 <= pid < e0 + 8:
-        e_i = pid - e0
-        uid = tr["uid"]
-        if uid in (b"KFM6", b"DRUM"):
-            return None
-        fel_engine = tr["felucca_engine"]
-        src = ELABEL.get(fel_engine if fel_engine in ELABEL else 0, ())
-        if e_i >= len(src):
-            return None
-        lab = src[e_i]
-        labels = FUNE_EDIT[uid]
-        dest = lab if any(n == lab for n, _, _ in labels) else ALIAS.get(lab)
-        if not dest:
-            return None
-        for idx, (name, lo, hi) in enumerate(labels):
-            if name == dest:
-                return idx, clamp(value, lo, hi)
-    return None
+        return [(LOCK_FILE_PAN, pan_of(value))]
+    if not e0 <= pid < e0 + 8:
+        return []
+    uid, engine, e_i = tr["uid"], tr["felucca_engine"], pid - e0
+    ev = tr["vals"][-8:]
+    names = E_LABELS.get(engine, {}).get(e_i, ())
+    if engine == 0 and e_i == 2 and ev[0] == 6:
+        names = ("SUB",)
+    if not names:
+        return []
+    ev = list(ev)
+    ev[e_i] = value
+    sound = fit(uid, engine_sound(engine, ev)[0])
+    return [(idx, sound[name]) for idx, (name, _, _) in enumerate(FUNE_EDIT[uid]) if name in names and name in sound]
 
 
 def w8(out, v):
@@ -415,6 +565,17 @@ def write_song(song):
     glob = bytearray()
     w8(glob, song.bpm); w8(glob, song.swing); w8(glob, song.clock); w8(glob, song.mute); w8(glob, 0); w8(glob, 4)
     chunk(body, b"GLOB", glob)
+    pats = song.total // 16
+    if pats > 1:   # scene i plays every track's pattern i; the chain goes through them and loops
+        scenes = bytearray()
+        for i in range(pats):
+            scenes.extend((i, 4, i | i << 4, i | i << 4))
+        chunk(body, b"SCN2", scenes)
+        chain = bytearray([pats])
+        for i in range(pats):
+            chain.extend((i, 1))
+        chain.append(1)
+        chunk(body, b"CHAN", chain)
     if song.name:
         chunk(body, b"NAME", song.name.encode("ascii"))
     play = bytearray([4])
@@ -424,22 +585,14 @@ def write_song(song):
         w8(trak, t)
         trak.extend(tr["uid"][::-1])   # K_UID stores the first character in the high byte; the file is little-endian
         w8(trak, tr["ver"])
-        w8(trak, 0)
+        w8(trak, TRACK_COLOURS[t])
         w8(trak, 0)
         labels = FUNE_EDIT[tr["uid"]]
         w8(trak, len(labels))
-        chosen = tr["params"] if isinstance(tr["params"], dict) else {}
+        chosen = tr["params"]
         for name, lo, hi in labels:
             w16(trak, param_id(name))
-            if tr["uid"] == b"KFM6" and name in chosen:
-                w8(trak, bias(chosen[name]))
-            elif name in chosen:
-                w8(trak, bias(chosen[name]))
-            else:
-                # default marker: the loader starts from the engine default, so write the default only when we set nothing.
-                # Writing every value keeps the import explicit. Defaults are applied by omitting: TRAK values not listed stay default.
-                # We listed every label, so an unset one must be the engine default. Use 0 only when that is the default; otherwise the loader clamps a written value.
-                w8(trak, bias(default_of(tr["uid"], name)))
+            w8(trak, bias(chosen[name] if name in chosen else default_of(tr["uid"], name)))
         chunk(body, b"TRAK", trak)
         if tr["fm6"]:
             fm = bytearray([t])
@@ -448,12 +601,18 @@ def write_song(song):
                     w8(fm, bias(v))
             chunk(body, b"FM6P", fm)
         if tr["kit"] is not None:
-            drm = bytearray([t, 1])
+            accented = any(any(p) for p in tr["strong"])
+            drm = bytearray([t, 3 if accented else 1])
             for pat in range(4):
                 for lane in range(8):
                     w16(drm, tr["lanes"][pat][lane])
             for lane in tr["kit"]:
                 drm.extend(lane)
+            if accented:
+                for pat in range(4):
+                    for lane in range(8):
+                        w16(drm, 0)                     # weak
+                        w16(drm, tr["strong"][pat][lane])
             chunk(body, b"DRM2", drm)
         else:
             notes = tr["notes"]
@@ -475,16 +634,20 @@ def write_song(song):
             chunk(body, b"COND", cond)
         play.extend(play_track(tr))
         play_any = True
+    if len(song.locks) > POINTS_MAX:
+        song.warn.append("%d step points (locks); the first %d kept" % (len(song.locks), POINTS_MAX))
+    if len(song.motion) > POINTS_MAX:
+        song.warn.append("%d motion points; the first %d kept" % (len(song.motion), POINTS_MAX))
     if song.locks:
         locks = bytearray()
-        for at, track, lane, code, value in song.locks[:64]:
+        for at, track, lane, code, value in song.locks[:POINTS_MAX]:
             w8(locks, at); w8(locks, (track << 4) | (lane & 7)); w8(locks, code); w8(locks, bias(value))
         chunk(body, b"LOCK", locks)
     if play_any:
         chunk(body, b"PLAY", play)
     if song.motion or song.motion_on != 0x0F:
         mot = bytearray([song.motion_on & 0x0F])
-        for at, track, lane, code, value in song.motion[:64]:
+        for at, track, lane, code, value in song.motion[:POINTS_MAX]:
             w8(mot, at); w8(mot, (track << 4) | (lane & 7)); w8(mot, code); w8(mot, bias(value))
         chunk(body, b"MOTN", mot)
     out = bytearray(b"KRSG")
@@ -519,8 +682,8 @@ def prms(t, tr):
             entries.append((page, idx, value))
     add(1, 0, tr["level"], 88)
     add(1, 1, tr["pan"], 50)
-    add(1, 2, pct100(host(v, 35, 0)), 0)
-    add(1, 3, pct100(host(v, 37, 0)), 0)
+    add(1, 2, pct100(host(v, P_REV, 0)), 0)   # the first bus is the reverb, the second the delay
+    add(1, 3, pct100(host(v, P_DLY, 0)), 0)
     for i, src in enumerate((1, 2, 3, 4)):
         add(3, i, pct100(host(v, src, 0)), 50)
     add(5, 0, clamp(50 + host(v, 6, 0), 0, 100), 50)
@@ -602,15 +765,24 @@ def main(argv):
         print("%s: %d bytes" % (out, out.stat().st_size))
         return 0
     out.mkdir(parents=True, exist_ok=True)
+    made = set()
     for ident, data in projects:
-        song = read_project(data)
+        where = "the music in hand" if ident == 0 else "project slot %d" % (ident - 1)
+        try:
+            song = read_project(data)
+        except ValueError as e:   # an older slot does not stop the others
+            sys.stderr.write("%s: %s; skipped\n" % (where, e))
+            continue
         name = song.name or ("song" if ident == 0 else "slot%d" % (ident - 1))
+        while name in made:
+            name += "-%d" % ident
+        made.add(name)
         path = out / ("%s.fune" % name)
         path.write_bytes(write_song(song))
         for w in song.warn:
             sys.stderr.write("%s: %s\n" % (path.name, w))
         print("%s: %d bytes" % (path, path.stat().st_size))
-    return 0
+    return 0 if made else 1
 
 
 if __name__ == "__main__":
