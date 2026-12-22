@@ -426,7 +426,7 @@ if(KREISEL_BUILD_UI)
     target_compile_definitions(kreisel_plugin_slots_desk PRIVATE K_WITH_SAMPLES=1)
     target_link_libraries(kreisel_plugin_slots_desk PRIVATE kreisel_sample)
   endif()
-  target_compile_definitions(kreisel_plugin_slots_fm1 PRIVATE K_PLUGIN_SLOTS=${K_FM1_PLUGIN_SLOTS} EXPECT_SLOTS=8)
+  target_compile_definitions(kreisel_plugin_slots_fm1 PRIVATE K_PLUGIN_SLOTS=${K_FM1_PLUGIN_SLOTS} EXPECT_SLOTS=12)
   # the pills under the row in hand's labels, on every screen: on the screen, in their frame, on no knob, label or other pill
   find_package(Python3 COMPONENTS Interpreter)
   if(Python3_FOUND)
