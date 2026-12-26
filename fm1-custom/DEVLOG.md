@@ -1,0 +1,153 @@
+# FM-1 客製韌體開發紀錄
+
+用途：記錄每次嘗試的做法、結果與失敗原因，之後修正時從這裡接續。新的紀錄加在「嘗試紀錄」最後。
+
+## 目前狀態（2026-12-27）
+
+- 可行性：可行。Fune 是 FM-1 的開源韌體，可修改、可重編。
+- 已完成：杰理（JieLi）編譯器與 AC79 SDK 已取得；**未修改的 Fune 已編出安裝檔 `kreisel.fwsc`**（見嘗試 11）。
+- **尚未完成**：沒有在實機上測試任何東西；GitHub 儲存庫還沒建立，檔案還沒推送（見嘗試 12）。
+- 等待：使用者建立空的 GitHub 儲存庫、功能需求、機器現況。
+
+## 基準版本
+
+| 專案 | commit | 日期 |
+| --- | --- | --- |
+| hugelton/Fune（0.0.4 Alpha） | 7f9386df2dd4f05f29d579cffad910728881e714 | 2026-12-22 |
+| hugelton/fune-plugins（子模組） | 5537b33f4354f5a61b63b1441ef0a6159621f199 | 2026-11-29 |
+| hugelton/Felucca（前身，只參考工具鏈腳本） | b8e9fde1197b7491d96a0f1cd992a5b0729f3ff4 | 2026-12-22 |
+| 杰理編譯器（clang 4.0.1，pi32v2） | jieli-linux-toolchains-20260730.1 | — |
+| 杰理 AC79 SDK（V1.2.1） | d179b4484759423312073f5fbb232501aa491047 | 2023-12-13 |
+
+電腦端環境：Linux x86-64、GCC 13.3.0、CMake 3.28.3。
+
+## 硬體與韌體重點（讀原始碼與文件所得）
+
+- 晶片為杰理 AC79 系列（wl82），指令集 pi32v2，**沒有 FPU**：DSP 要用整數運算。
+- 螢幕 240x240（ST7789）；14 顆按鈕、7 個編碼器、MASTER 旋鈕、27 鍵。
+- 音訊 44.1 kHz；Fune 在 FM-1 上為 4 軌，全部軌道合計 16 聲部；沒有取樣器。
+- 程式空間上限 0x8DFBC（581,564 bytes）。未修改版用掉 548,392 bytes，**只剩 33,172 bytes** 可加功能。
+- RAM（.data+.bss）：未修改版用掉 375,820 / 442,368 bytes，剩 66,548 bytes。
+- 外掛區：flash 0x097000–0x0DFFFF（292 KiB）；所有外掛共用 2 KiB RAM。
+- 歌曲與音色區：0xEA000–0xFC000，更新 Fune 時保留；安裝原廠或 Felucca 會覆寫。
+- CPU 有勘誤：64 位元乘法不可緊鄰 16 位元讀取，建置腳本會檢查。
+
+## 兩種客製方式
+
+1. **外掛（.kpl）**：新增合成引擎或效果，不動主韌體，風險較低。
+2. **改主韌體（.fwsc）**：改介面、按鍵、音序器、內建音色等。
+
+主要檔案：
+- 按鍵、旋鈕、LED：`platforms/fm1hw/fm1_main.c`
+- 介面：`src/ui/`；配色：`src/theme.c`
+- 內建音色：`src/presets_factory.c`
+- 音序器：`src/kreisel_step.c`、`src/kreisel_seqtool.c`
+- 外掛範例：`plugins/beep/beep.c`；說明：`docs/PLUGIN_SDK.md`
+- 裝置設定：`platforms/targets/fm1.toml`
+
+## 安全與還原
+
+- 只能搭配原廠 bootloader；偵測到改過的 bootloader，Fune 會拒絕寫入。
+- README 說只在較早的 flash 晶片（Puya P25Q80，id 856014）的機器測過；較新的 UC25HQ80（id B36014）應可用但未測。
+- 連續兩次開機沒撐到正常狀態（2 秒），會進入 UBOOT 更新模式。
+- 開機時按住 HOME：安全啟動，不載入歌曲、外掛與聲音。
+- 還原：用 M-VAVE 官方更新程式裝回原廠韌體。
+- 專案另有 `fm1_rescue.sh`（僅 macOS），使用前先讀檔頭說明；它對新晶片的寫入尚未在實機試過。
+- 刷機前先備份原本的歌曲與音色。
+
+## 授權
+
+- 主程式 MPL-2.0：若散布修改版，改過的檔案要公開原始碼。自用不受此影響。
+- 不可用 Fune 名稱與標誌發布自己的版本，要另取名稱；可寫「based on Fune」。
+
+## 編譯方法（已驗證可用）
+
+網路需放行：`pkgman.jieliapp.com`、`jl-update.oss-cn-shenzhen.aliyuncs.com`、`gitee.com`。
+
+```
+pip install pillow fonttools
+git submodule update --init --depth 1
+# 在 Felucca 目錄：編譯器裝到 ~/.jieli/toolchain
+tools/get_toolchain.sh
+# 以下在本專案目錄：SDK 裝到 ~/.jieli/ac79-sdk，並核對檔案雜湊
+SDK_URL=https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK.git third_party/felucca-bsp/tools/get_sdk.sh
+platforms/fm1hw/build.sh
+```
+
+產物：`build/fm1/kreisel.fwsc`。
+
+## 嘗試紀錄
+
+### 1. 取得原始碼：成功
+- `git clone --depth 1 https://github.com/hugelton/fune`
+- `git submodule update --init --depth 1`（少了這步，FM-1 版會缺內建外掛）
+
+### 2. 編譯共用核心：成功
+```
+pip install pillow fonttools
+cmake -S . -B build -DKREISEL_BUILD_SDL=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j4
+```
+- 關閉了 SDL，所以沒有編桌面視窗版，也沒跑它的面板測試。
+
+### 3. 執行測試：成功
+- `ctest --test-dir build -j4`：44/44 通過。
+- 限制：這是在電腦上測的，不能證明 FM-1 上的時序、音訊或刷機沒問題。
+
+### 4. 杰理編譯器（第一次）：失敗，已於嘗試 11 解決
+- 來源：Felucca 的 `tools/get_toolchain.sh`，下載自 `https://pkgman.jieliapp.com/s/linux-toolchain`。
+- HTTP 403：工作環境的網路設定不允許這個網域，不是該網站拒絕。
+- 系統內建的 clang 18 不支援 pi32v2，不能代替。
+
+### 5. 杰理 AC79 SDK（第一次）：失敗，已於嘗試 11 解決
+- 來源：`https://github.com/Jieli-Tech/fw-AC79_AIoT_SDK`。`git ls-remote` 被要求登入；加入儲存庫時回覆需要先連結 GitHub 帳號。
+- 影響：缺 SDK 仍可編出程式本體，但無法打包成 `.fwsc`。
+
+### 6. Docker：無法使用，但不影響
+- 有 Docker 指令，但服務沒有執行。Linux x86-64 可直接跑杰理編譯器，不需要 Docker。
+
+### 7. 查詢 GitHub 最新發行頁：失敗
+- 讀取服務當時達到流量上限，沒有讀到，因此未確認最新發行版內容。
+
+### 8. 杰理編譯器（第二次）：失敗，已於嘗試 11 解決
+- `pkgman.jieliapp.com` 已可連線，但會 302 轉址到 `jl-update.oss-cn-shenzhen.aliyuncs.com`，該網域當時未放行。
+
+### 9. 杰理 SDK（第二次）：失敗，已於嘗試 11 解決
+- GitHub 版本讀不到（可能下架、改名或私有，無法確定），改用 Gitee；`gitee.com` 當時未放行。
+- 打包只用到 SDK 的三個檔案（都在 `cpu/wl82/tools/`）。SHA-256 出自 `get_sdk.sh`：
+  - `uboot.boot`：4e3b4c220dc96641cb5a723f41e68ce41d5261ae9434bb33fbd7f2c59976ded4
+  - `cfg_tool.bin`：276579954f076886a6a7694f65dc71c034a63a2c204b76749065c0ac7b010d1b
+  - `cfg/eq_cfg_hw.bin`：41167491bffed4651750719c973d2758adeb9021a5670d02d6a53c85ed80ea7d
+
+### 10. FM-1 建置的前置步驟：成功
+- 4 個標頭檔都能產生；47 個原始檔與 4 個內建外掛都齊全。
+
+### 11. 編出未修改的 Fune：成功（2026-12-27）
+- 基準：Fune 7f9386d、fune-plugins 5537b33，原始碼未修改。
+- 使用者放行另外兩個網域後，編譯器（24.8 MB）與 SDK 都下載成功，SDK 檔案雜湊核對通過。
+- `platforms/fm1hw/build.sh`：約 21 秒完成，0 個警告；內建的 CPU 勘誤、浮點、RAM 程式檢查都通過。
+- 產物（SHA-256）：
+  - `kreisel.fwsc`，612,223 bytes，識別 FM-1_1300：b76fb2f0ab80de63187d7f182ceaee58913a72dc967f065fb7295519f85d058a
+  - `kreisel.bin`，548,392 bytes：7a8eba8e7d3c82171f1619c747418cff4ef3c23184adefa7c38c00749a4f6baa
+  - `loader/ota.bin`，9,067 bytes：2fb524631f0f9b4ab08389b25bc7eecc38d7ce7c06a7070288d1ecf6481d7194
+- 實機結果：**尚未刷入，未測試**。
+
+### 12. 建立 GitHub 儲存庫：未完成
+- 工作環境的 GitHub 權限只限已存在的儲存庫，用 API 建立新的回覆 403。
+- 做法：使用者先建立空的私人儲存庫，再由 Claude 推送。
+
+## 下一步
+
+1. 使用者建立空的 GitHub 儲存庫，推送專案。
+2. 刷入未修改版前：確認機器現況、備份歌曲與音色、準備好官方更新程式以便還原。
+3. 實機確認未修改版的畫面、聲音、按鍵都正常。
+4. 之後每次只改一項功能，編譯、測試、記錄後再改下一項。
+
+## 之後每次嘗試的紀錄格式
+
+- 日期／版本／基準 commit：
+- 想達成什麼：
+- 改了哪些檔案與內容：
+- 編譯與測試結果：
+- 實機結果（畫面、聲音、按鍵、錯誤訊息）：
+- 失敗原因與下一步：
