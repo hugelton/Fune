@@ -6,7 +6,7 @@ set -e
 SONG="$(realpath "$1")"; SEC="$2"; OUT="$(realpath -m "$3")"
 cd "$(dirname "$0")/../.."; ROOT="$PWD"; T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 D="$(python3 -I tools/kbuild.py fm1 defines)"
-S="$(python3 -I tools/kbuild.py fm1 sources | grep -v fm1_rt.c)"
+S="$(python3 -I tools/kbuild.py fm1 sources | tr ' ' '\n' | grep -v fm1_rt.c)"
 I="-Isrc -Isrc/ui -Ithird_party/pendel-dsp -Ibuild/fm1/gen -Isdk"
 O=""
 for p in epiano acid ensemble vector; do
