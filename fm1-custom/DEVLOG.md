@@ -162,6 +162,15 @@ cmake --build build -j4
 - `.github/workflows/ci.yml` 有 4 組工作：core、sdl、release、tracks8。都只測電腦端程式，**不會編譯 FM-1 韌體**。
 - 合併到 `main` 後，`main` 就不再與原專案完全一致；同步原作者更新時需要合併。
 
+### 16. 沒有硬體時如何驗證畫面與聲音：電腦版成功，模擬器未執行（2026-12-27）
+- 電腦版（同一份介面與音訊原始碼，編成 PC 程式）：
+  - 編譯：`cmake -S . -B ../sdl -DCMAKE_BUILD_TYPE=Release`（需 libsdl2-dev、libasound2-dev）
+  - 畫面：`kreisel_shots DIR` 產生 205 張截圖，其中 FM-1（240x240）104 張。
+  - 聲音：`kreisel_audio_meas DIR` 產生 40 個 WAV，並列出混疊、雜訊、峰值等數值，可在修改前後比較。
+- 模擬器 fm1-emu（https://github.com/joakimeriksson/fm1-emu ，MIT）：依其說明可直接執行 `.fwsc`，支援截圖、錄音、操作按鍵，`FM1_STRICT=1` 會模擬實機時序。**尚未編譯或執行**：該步驟被 Claude 的自動模式擋下，等使用者決定。
+  - Fune 說明模擬器要用 `KREISEL_FM1_BOOTCHECK=0` 的版本；這種版本關閉了 bootloader 檢查，**絕不可刷入實機**。
+- 仍需實機確認：實際音質與雜音、螢幕色彩與可讀性、旋鈕手感、發熱與耗電、刷機。
+
 ## 下一步
 
 1. 使用者依 `fm1-custom/E2E_TEST.md`：確認機型 → 備妥原廠韌體 → 讀取識別 → 刷未修改版 → 刷 e2e-1 → 還原。
