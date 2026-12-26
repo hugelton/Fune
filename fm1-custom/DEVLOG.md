@@ -171,6 +171,15 @@ cmake --build build -j4
   - Fune 說明模擬器要用 `KREISEL_FM1_BOOTCHECK=0` 的版本；這種版本關閉了 bootloader 檢查，**絕不可刷入實機**。
 - 仍需實機確認：實際音質與雜音、螢幕色彩與可讀性、旋鈕手感、發熱與耗電、刷機。
 
+### 17. 錄下畫面與聲音：電腦版成功；模擬器被 bootloader 檢查擋下（2026-12-27）
+- fm1-emu（commit 80943d6，v0.6.1）已編譯成功：`cargo build --release -p fm1-live`。更正嘗試 16 的「尚未編譯或執行」。
+- 直接執行正常的 `fm1-e2e-1.fwsc`：能開機，但停在「Unknown bootloader」，沒有聲音。原因：模擬器用的是安裝檔內附的開機檔，不是 M-VAVE 原廠 bootloader，Fune 的檢查因此正常擋下。
+- 若要在模擬器跑完整韌體，要另編 `KREISEL_FM1_BOOTCHECK=0` 的模擬器專用版（未編，等使用者同意；絕不可刷入實機）。
+- 電腦版錄影成功：`fm1-custom/tools/record.sh examples/coldwire.krs 45 OUT.mp4`。
+  - 使用 FM-1 的編譯設定（4 軌、44.1 kHz、16 位元色彩、整數運算）與同一份介面、音訊原始碼。
+  - 45 秒，示範曲 COLDWIRE；峰值 0.446，沒有削波。
+  - 不包含：真實 CPU 速度、螢幕更新速度、喇叭與 DAC 的音色。
+
 ## 下一步
 
 1. 使用者依 `fm1-custom/E2E_TEST.md`：確認機型 → 備妥原廠韌體 → 讀取識別 → 刷未修改版 → 刷 e2e-1 → 還原。
