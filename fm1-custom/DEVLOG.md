@@ -156,6 +156,12 @@ cmake --build build -j4
 - 注意：正面螢幕下方有 M-VAVE 標誌的機器，flash 晶片可能不同（來源：Adafruit FM-1 Firmware Flasher 教學），刷入前先確認。
 - 實機結果：待填。
 
+### 15. 開 PR 檢視工作流程：PR 成功，自動測試未執行（2026-12-27）
+- PR：https://github.com/erichuang2013/Fune/pull/1（`fm1-custom` → 同一個 fork 的 `main`，不是送到原專案）。
+- 開 PR 約 25 秒後查詢：GitHub Actions 的工作流程數與執行數都是 0。fork 的 Actions 預設停用，推測是這個原因；需由使用者在 Actions 頁面啟用。
+- `.github/workflows/ci.yml` 有 4 組工作：core、sdl、release、tracks8。都只測電腦端程式，**不會編譯 FM-1 韌體**。
+- 合併到 `main` 後，`main` 就不再與原專案完全一致；同步原作者更新時需要合併。
+
 ## 下一步
 
 1. 使用者依 `fm1-custom/E2E_TEST.md`：確認機型 → 備妥原廠韌體 → 讀取識別 → 刷未修改版 → 刷 e2e-1 → 還原。
